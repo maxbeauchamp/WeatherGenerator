@@ -1,5 +1,5 @@
 #!/bin/bash -x
-# Ice + ERA5 from scratch on JUPITER (or Santis: SITE=santis, see site.sh): one node, 4 GH200 GPUs (DDP, one task per GPU).
+# Ice + ERA5 from scratch on JUPITER: one node, 4 GH200 GPUs (DDP, one task per GPU).
 # JUPITER limits: partition booster, max 12 h per job -> the ~24 h experiment is 2 chained jobs:
 #   S1 (from scratch, 2-day rollouts)  then  S2 (7-day rollouts, from the final S1 model).
 # Submit both from a LOGIN node:
@@ -23,9 +23,6 @@ S2_ID=${S2_ID:-ice_era5_s2}
 S1_EPOCHS=${S1_EPOCHS:-16}     # 16 x 4096 samples: fits in 12 h on 4 GPUs with margin
 S2_EPOCHS=${S2_EPOCHS:-8}
 
-# extra --options of every train / inference step (SITE=santis: streams_directory, see site.sh)
-read -r -a XO <<< "${EXTRA_OPTS:-}"
-
 cd "$WG"
 export SRUN_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK}   # srun does not inherit --cpus-per-task
 if [[ "$SLURM_JOB_NUM_NODES" == "1" ]]; then
@@ -39,10 +36,7 @@ export MASTER_PORT=$((29500 + SLURM_JOB_ID % 1000))
 # that GPU is cuda:0 for the task, so LOCAL_RANK must be 0; if all GPUs are visible, use the
 # task's local id. RANK / WORLD_SIZE are given explicitly (WeatherGenerator reads them first).
 run() {
-  srun ${SRUN_OPTS:-} bash -c '
-    # Santis (GPU_FROM_LOCALID=1): no per-task GPU isolation, every task sees CUDA_VISIBLE_DEVICES=0
-    # -> give each task its own GPU (CSCS recipe), it is then cuda:0 for the task
-    if [[ "${GPU_FROM_LOCALID:-0}" == 1 ]]; then export CUDA_VISIBLE_DEVICES=$SLURM_LOCALID; fi
+  srun bash -c '
     if [[ -n "${CUDA_VISIBLE_DEVICES:-}" && "$CUDA_VISIBLE_DEVICES" != *,* ]]; then
       export LOCAL_RANK=0
     else
@@ -59,13 +53,13 @@ case "$PHASE" in
   s1)
     run uv run --offline train --run-id "$S1_ID" \
       --config "$CFG/train_ice_era5_scratch.yml" \
-      --options training_config.num_mini_epochs="$S1_EPOCHS" ${XO[@]+"${XO[@]}"}
+      --options training_config.num_mini_epochs="$S1_EPOCHS"
     ;;
   s2)
     # final S1 model = chkpt000<S1_EPOCHS>
     run uv run --offline train_continue --from-run-id "$S1_ID" --mini-epoch "$S1_EPOCHS" \
       --run-id "$S2_ID" --config "$CFG/train_ice_era5_long.yml" \
-      --options training_config.num_mini_epochs="$S2_EPOCHS" ${XO[@]+"${XO[@]}"}
+      --options training_config.num_mini_epochs="$S2_EPOCHS"
     ;;
   *) echo "unknown PHASE=$PHASE (s1 | s2)"; exit 1 ;;
 esac
