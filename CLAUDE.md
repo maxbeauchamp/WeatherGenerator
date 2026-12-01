@@ -105,6 +105,7 @@ bash slurm_submissions/submit_ice_era5_fmpu.sh # partition of unity on the FM mo
 bash slurm_submissions/submit_ice_era5_fmpuro.sh # xp_05 variant fmpuro: rollout of the FM condition on FM + PU (SMOKE=1 first)
 bash slurm_submissions/submit_ocean_pu.sh      # partition of unity on d5xirkmf, surface decoder (SMOKE=1 first)
 bash slurm_submissions/submit_ice_era5_rad.sh  # xp_06: ice + ERA5 + ssrd/strd from scratch (SMOKE=1 first), eval vs inf_ice_era5_base
+sbatch -J ice_rad_c2long -t 04:00:00 slurm_submissions/ice_era5_rad_c2_long.sbatch  # xp_06: base at S2 chkpt 2 + eval vs rad c2, 90-day rollouts (rad c2, base c2, base)
 ```
 
 Always pass `--mini-epoch N` (`_latest` exists only every 250 batches).
