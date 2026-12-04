@@ -14,7 +14,12 @@ from omegaconf import OmegaConf
 
 from weathergen.datasets.batch import BatchSamples
 from weathergen.datasets.stream_data import StreamData
-from weathergen.model.forcing_injection import ForcingInjection, get_forcing_reinjection_config
+from weathergen.model.forcing_injection import (
+    ForcingConditioner,
+    ForcingInjection,
+    get_forcing_reinjection_config,
+)
+from weathergen.model.layers import MLP
 from weathergen.model.model import Model
 
 DIM = 16
@@ -31,7 +36,59 @@ def test_config_disabled_by_default():
 def test_config_enabled():
     cf = OmegaConf.create({"forcing_reinjection": {"enabled": True, "streams": ["ERA5"]}})
     fr = get_forcing_reinjection_config(cf)
-    assert fr == {"enabled": True, "streams": ["ERA5"], "train_encoder": False}
+    assert fr == {
+        "enabled": True,
+        "streams": ["ERA5"],
+        "train_encoder": False,
+        "conditioning": {"enabled": False, "dim": 0},
+    }
+
+
+def test_config_conditioning():
+    fr = {"enabled": True, "streams": ["ERA5"], "conditioning": {"enabled": True, "dim": 8}}
+    cf = OmegaConf.create({"forcing_reinjection": fr})
+    assert get_forcing_reinjection_config(cf)["conditioning"] == {"enabled": True, "dim": 8}
+    # conditioning needs the re-injection: off when the re-injection is off
+    fr = {**fr, "enabled": False}
+    cf = OmegaConf.create({"forcing_reinjection": fr})
+    assert get_forcing_reinjection_config(cf)["conditioning"]["enabled"] is False
+
+
+def test_conditioner_shape_and_nan():
+    cond = ForcingConditioner(DIM, 4)
+    forcing = torch.randn(2, 7, DIM)
+    forcing[0, 3] = float("nan")
+    c = cond(forcing)
+    assert c.shape == (2, 7, 4) and torch.isfinite(c).all()
+
+
+def test_adaptive_norm_block_zero_init_ignores_the_forcing():
+    """A forecast-engine block with dim_aux (xp_07): identity modulation at start, then the
+    output depends on the per-token forcing code once the AdaLN is trained."""
+    torch.manual_seed(0)
+    mlp = MLP(DIM, DIM, with_residual=True, dim_aux=4)
+    Model.reset_parameters(mlp)  # AdaLayerNorm: zero last layer
+    x = torch.randn(2, 7, DIM)
+    a1, a2 = torch.randn(2, 7, 4), torch.randn(2, 7, 4)
+    assert torch.allclose(mlp(x, None, a1), mlp(x, None, a2))
+    with torch.no_grad():
+        mlp.layers[0].embed_aux[-1].weight.normal_()
+    assert not torch.allclose(mlp(x, None, a1), mlp(x, None, a2))
+    # per token: changing the code of one token changes only that token
+    a3 = a1.clone()
+    a3[1, 2] += 1.0
+    d = (mlp(x, None, a1) - mlp(x, None, a3)).abs().sum(-1)
+    assert d[1, 2] > 0 and d.sum() == d[1, 2]
+
+
+def test_conditioning_gradient_reaches_the_code():
+    mlp = MLP(DIM, DIM, with_residual=True, dim_aux=4)
+    with torch.no_grad():
+        mlp.layers[0].embed_aux[-1].weight.normal_()
+    cond = ForcingConditioner(DIM, 4)
+    x, f = torch.randn(2, 5, DIM), torch.randn(2, 5, DIM)
+    mlp(x, None, cond(f)).pow(2).sum().backward()
+    assert cond.weight.grad is not None and cond.weight.grad.abs().sum() > 0
 
 
 def test_zero_init_is_exact_identity():
@@ -88,3 +145,29 @@ def test_batch_samples_subset_and_device_with_forcing():
     assert all(v.tokens_lens.shape[1] == 2 for v in sub.get_forcing_samples().values())
     sub.to_device("cpu")
     assert all(v.get_device() == "cpu" for v in sub.get_forcing_samples().values())
+
+
+def test_forecast_engine_with_forcing_code():
+    """ForecastingEngine built with dim_aux (xp_07): runs on the per-token code, same shape;
+    without dim_aux the engine is the original one (aux ignored when None)."""
+    from weathergen.model.engines import ForecastingEngine
+
+    cf = OmegaConf.load("config/default_config.yml")
+    cf.ae_global_dim_embed, cf.fe_num_heads, cf.fe_num_blocks = 32, 4, 2
+    cf.attention_dtype = "fp32"
+    cells = 48
+    mode = OmegaConf.create({"forecast": {"policy": "fixed"}})
+    x = torch.randn(1, cells * cf.ae_local_num_queries, 32)
+    fe0 = ForecastingEngine(cf, mode, cells).eval()
+    assert fe0(x, 1, None).shape == x.shape
+    fe = ForecastingEngine(cf, mode, cells, dim_aux=4).eval()
+    Model.reset_parameters(fe)  # AdaLayerNorm: zero modulation
+    a1, a2 = torch.randn(1, x.shape[1], 4), torch.randn(1, x.shape[1], 4)
+    y1 = fe(x, 1, None, a1)
+    assert y1.shape == x.shape and torch.isfinite(y1).all()
+    assert torch.allclose(y1, fe(x, 1, None, a2), atol=1e-6)
+    for m in fe.modules():
+        if hasattr(m, "embed_aux"):
+            with torch.no_grad():
+                m.embed_aux[-1].weight.normal_()
+    assert not torch.allclose(fe(x, 1, None, a1), fe(x, 1, None, a2))

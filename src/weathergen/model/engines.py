@@ -14,8 +14,8 @@ import torch
 import torch.nn as nn
 from omegaconf import OmegaConf
 from torch.utils.checkpoint import checkpoint
-
 from weathergen.common.config import Config
+
 from weathergen.model.attention import (
     MultiCrossAttentionHeadVarlen,
     MultiCrossAttentionHeadVarlenSlicedQ,
@@ -620,14 +620,16 @@ class ForecastingEngine(torch.nn.Module):
         for block in self.fe_blocks:
             block.apply(init_weights_final)
 
-    def forward(self, tokens, fstep, coords=None):
+    def forward(self, tokens, fstep, coords=None, aux=None):
+        """aux: optional per-token conditioning (batch, num_tokens, dim_aux) for the adaptive
+        norms of the blocks, when the engine is built with dim_aux (forcing conditioning, xp_07)."""
         if self.training:
             # Impute noise to the latent state
             noise_std = self.cf.get("fe_impute_latent_noise_std", 0.0)
             if noise_std > 0.0:
                 tokens = tokens + torch.randn_like(tokens) * torch.norm(tokens) * noise_std
 
-        aux_info = None
+        aux_info = None if aux is None else aux.to(tokens.dtype)
         for _b_idx, block in enumerate(self.fe_blocks):
             if isinstance(block, torch.nn.modules.normalization.LayerNorm):
                 tokens = checkpoint(block, tokens, use_reentrant=False)

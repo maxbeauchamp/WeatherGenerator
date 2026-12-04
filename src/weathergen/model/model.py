@@ -20,10 +20,11 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
-
 from weathergen.common.config import Config
+
 from weathergen.datasets.batch import ModelBatch
 from weathergen.datasets.utils import healpix_verts_rots, r3tos2
+from weathergen.model import flow_matching as fmatch
 from weathergen.model.encoder import EncoderModule
 from weathergen.model.engines import (
     BilinearDecoder,
@@ -37,9 +38,12 @@ from weathergen.model.engines import (
     TargetPredictionEngine,
     TargetPredictionEngineClassic,
 )
-from weathergen.model import flow_matching as fmatch
 from weathergen.model.flow_matching import FlowMatchingConditioner, get_flow_matching_config
-from weathergen.model.forcing_injection import ForcingInjection, get_forcing_reinjection_config
+from weathergen.model.forcing_injection import (
+    ForcingConditioner,
+    ForcingInjection,
+    get_forcing_reinjection_config,
+)
 from weathergen.model.layers import MLP, NamedLinear
 from weathergen.model.norms import AdaLayerNorm
 from weathergen.model.partition_of_unity import (
@@ -337,6 +341,7 @@ class Model(torch.nn.Module):
         self.forecast_engine: ForecastingEngine | IdentityEngine | None = None
         # forcing re-injection at every forecast step (None = disabled, default behaviour)
         self.forcing_injection: ForcingInjection | None = None
+        self.forcing_conditioner: ForcingConditioner | None = None
         self.forcing_reinjection = get_forcing_reinjection_config(cf)
         # flow-matching decoders (None = disabled, default behaviour); sampling only at inference
         self.fm_cfg = get_flow_matching_config(cf)
@@ -400,8 +405,13 @@ class Model(torch.nn.Module):
         )
 
         mode_cfg = cf.training_config
+        cond = self.forcing_reinjection["conditioning"]
         if cf.fe_num_blocks > 0:
-            self.forecast_engine = ForecastingEngine(cf, mode_cfg, self.num_healpix_cells)
+            # forcing conditioning (xp_07): adaptive norms in every forecast block
+            dim_aux = cond["dim"] if cond["enabled"] else None
+            self.forecast_engine = ForecastingEngine(
+                cf, mode_cfg, self.num_healpix_cells, dim_aux=dim_aux
+            )
         else:
             self.forecast_engine = IdentityEngine()
 
@@ -413,6 +423,13 @@ class Model(torch.nn.Module):
                     f"{self.forcing_reinjection['streams']} (zero-initialised projection, "
                     f"train_encoder={self.forcing_reinjection['train_encoder']})"
                 )
+            if cond["enabled"]:
+                self.forcing_conditioner = ForcingConditioner(cf.ae_global_dim_embed, cond["dim"])
+                if is_root():
+                    logger.info(
+                        f"Forcing conditioning enabled: adaptive norms in the forecast engine, "
+                        f"per-token forcing code of size {cond['dim']} (zero modulation at start)"
+                    )
 
         # embed coordinates yielding one query token for each target token
         dropout_rate = cf.embed_dropout_rate
@@ -651,7 +668,8 @@ class Model(torch.nn.Module):
     def reset_parameters(self):
         def _reset_params(module):
             reset_types = AdaLayerNorm | nn.Linear | nn.LayerNorm
-            if isinstance(module, reset_types | ForcingInjection | FlowMatchingConditioner):
+            reset_types = reset_types | ForcingInjection | ForcingConditioner
+            if isinstance(module, reset_types | FlowMatchingConditioner):
                 module.reset_parameters()
             else:
                 pass
@@ -722,6 +740,8 @@ class Model(torch.nn.Module):
         print(f" Forecast engine: {num_params_fe:,}")
         if self.forcing_injection is not None:
             print(f" Forcing re-injection: {num_params_fi:,}")
+        if self.forcing_conditioner is not None:
+            print(f" Forcing conditioning code: {get_num_parameters(self.forcing_conditioner):,}")
         if self.fm_conditioners is not None:
             print(f" Flow-matching conditioning: {num_params_fm:,}")
         print(" coordinate embedding, prediction networks and prediction heads:")
@@ -778,16 +798,22 @@ class Model(torch.nn.Module):
         # roll-out in latent space, iterate and generate output over requested output steps
         for step in batch.get_output_idxs():
             # forcing re-injection: add the encoded forcing valid at this step
+            # (+ per-token code for the adaptive norms of the forecast engine, xp_07)
+            aux = None
             if forcing is not None and step in forcing:
-                tokens = self.inject_forcing(model_params, tokens, forcing[step], len(batch))
+                tokens, aux = self.inject_forcing(model_params, tokens, forcing[step], len(batch))
+            if self.forcing_conditioner is not None and aux is None:
+                # no forcing at this step: zero code (identity modulation at start)
+                shape = (*tokens.shape[:-1], self.forcing_conditioner.dim_cond)
+                aux = torch.zeros(shape, device=tokens.device, dtype=tokens.dtype)
 
             without_grad = p_fwd and self.training and step != max(batch.get_output_idxs())
             if without_grad:
                 # Pushforward mode: advance tokens without grad; no decoding with torch.no_grad():
-                tokens = self.forecast_engine(tokens, step, model_params.rope_coords)
+                tokens = self.forecast_engine(tokens, step, model_params.rope_coords, aux)
                 continue
 
-            tokens = self.forecast_engine(tokens, step, model_params.rope_coords)
+            tokens = self.forecast_engine(tokens, step, model_params.rope_coords, aux)
             # decoder predictions
             output = self.predict_decoders(model_params, step, tokens, batch, output, fm_state)
             # latent predictions (raw and with SSL heads)
@@ -807,7 +833,8 @@ class Model(torch.nn.Module):
                 f_tokens, _ = self.encoder(model_params, forcing_batch)
         shape = (batch_size, forcing_batch.get_num_source_steps(), *f_tokens.shape[1:])
         f_tokens = f_tokens.reshape(shape).sum(axis=1)
-        return self.forcing_injection(tokens, f_tokens)
+        aux = self.forcing_conditioner(f_tokens) if self.forcing_conditioner is not None else None
+        return self.forcing_injection(tokens, f_tokens), aux
 
     def set_flow_matching_sampling(self, enabled: bool, inference: dict | None = None) -> None:
         """

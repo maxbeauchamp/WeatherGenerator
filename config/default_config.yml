@@ -65,6 +65,9 @@ forcing_reinjection:
   enabled: False
   streams: []            # e.g. [ERA5]; source channels of these streams are used
   train_encoder: False   # False: forcing encoded without gradient (cheaper)
+  conditioning:          # xp_07: forcing code modulating every forecast block (AdaLN)
+    enabled: False
+    dim: 64
 # Flow-matching decoders: the decoder of the listed streams becomes a conditional denoiser in
 # physical space (rectified flow, x-prediction, conditioned on the latent and on the previous
 # state), see src/weathergen/model/flow_matching.py. Disabled by default (deterministic decoders).

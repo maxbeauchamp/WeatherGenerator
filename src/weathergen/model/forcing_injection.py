@@ -26,6 +26,19 @@ Config (main config, not the stream files):
       enabled: True
       streams: [ERA5]        # streams re-encoded at every forecast step (source channels used)
       train_encoder: False   # False: encode the forcing without gradient (cheaper)
+      conditioning:          # optional (xp_07): the forcing also modulates every forecast block
+        enabled: False
+        dim: 64              # size of the per-cell forcing code given to the AdaLN of each block
+
+Forcing conditioning (xp_07). With `conditioning.enabled`, the encoded forcing of the step is
+also compressed per token, c = A . LN(Enc(forcing_k)) + a, and every block of the forecast engine
+normalises its input with an adaptive LayerNorm driven by c (same token, no mixing):
+
+    h <- LN(h) * (1 + gamma(c)) + beta(c),   gamma, beta: zero-initialised MLPs (AdaLayerNorm)
+
+so the forcing acts non-linearly, at every block, and depending on the state. It changes the
+forecast-engine norms, so it is meant for training from scratch (not identical to an existing
+checkpoint); the modulation itself is zero at start.
 """
 
 import logging
@@ -39,13 +52,17 @@ logger = logging.getLogger(__name__)
 def get_forcing_reinjection_config(cf) -> dict:
     """Normalised view of the `forcing_reinjection` config entry (disabled if absent)."""
     fr = cf.get("forcing_reinjection", None) if cf is not None else None
+    off = {"enabled": False, "dim": 0}
     if not fr or not fr.get("enabled", False):
-        return {"enabled": False, "streams": [], "train_encoder": False}
+        return {"enabled": False, "streams": [], "train_encoder": False, "conditioning": off}
     streams = list(fr.get("streams", []) or [])
+    cond = fr.get("conditioning", None) or {}
+    cond_on = bool(cond.get("enabled", False)) and len(streams) > 0
     return {
         "enabled": len(streams) > 0,
         "streams": streams,
         "train_encoder": bool(fr.get("train_encoder", False)),
+        "conditioning": {"enabled": True, "dim": int(cond.get("dim", 64))} if cond_on else off,
     }
 
 
@@ -80,3 +97,30 @@ class ForcingInjection(torch.nn.Module):
         f = torch.nan_to_num(F.layer_norm(forcing_tokens.float(), (self.dim_embed,)))
         w, b = self.weight.to(tokens.dtype), self.bias.to(tokens.dtype)
         return tokens + F.linear(f.to(tokens.dtype), w, b)
+
+
+class ForcingConditioner(torch.nn.Module):
+    """
+    Per-token code of the encoded forcing for the adaptive norms of the forecast engine (xp_07):
+    c = A . LN(f) + a, shape (batch, num_tokens, dim_cond). Parameters directly on the module
+    (no nn.Linear) so that `reset_parameters()` on checkpoint loading keeps their initialisation.
+    A is initialised like nn.Linear (not zero): the zero start of the conditioning comes from the
+    zero-initialised last layer of each AdaLayerNorm.
+    """
+
+    def __init__(self, dim_embed: int, dim_cond: int, name: str = "ForcingConditioner") -> None:
+        super().__init__()
+        self.name = name
+        self.dim_embed = dim_embed
+        self.dim_cond = dim_cond
+        self.weight = torch.nn.Parameter(torch.empty(dim_cond, dim_embed))
+        self.bias = torch.nn.Parameter(torch.empty(dim_cond))
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        torch.nn.init.kaiming_uniform_(self.weight, a=5**0.5)  # as nn.Linear
+        torch.nn.init.zeros_(self.bias)
+
+    def forward(self, forcing_tokens: torch.Tensor) -> torch.Tensor:
+        f = torch.nan_to_num(F.layer_norm(forcing_tokens.float(), (self.dim_embed,)))
+        return F.linear(f, self.weight.float(), self.bias.float())

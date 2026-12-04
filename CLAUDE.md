@@ -16,6 +16,7 @@ default** (no module created, original code path when off):
 | `xp_03_forcing_reinjection.md` | `forcing_reinjection` | `model/forcing_injection.py`, `model/model.py` (`forward`, `inject_forcing`), `datasets/multi_stream_data_sampler.py` (`_build_forcing_samples`), `datasets/batch.py` |
 | `xp_04_flow_matching.md` | `flow_matching` | `model/flow_matching.py`, `model/model.py` (`predict_flow_matching`), sampler `_fm_values`, `datasets/stream_data.py`, `train/trainer.py` |
 | `xp_06_radiation_from_scratch.md` ice + ERA5 + ssrd/strd from scratch | streams `ice_era5_rad/` | configs and scripts only (`ice_era5_rad.sbatch`, `submit_ice_era5_rad.sh`) |
+| `xp_07_forcing_conditioning.md` ice + ERA5 + ssrd/strd, stronger forcing path | `forcing_reinjection.train_encoder` + `forcing_reinjection.conditioning` | `model/forcing_injection.py` (`ForcingConditioner`, config), `model/engines.py` (`ForecastingEngine` `aux`), `model/model.py` (`create`, `forward`, `inject_forcing`); `ice_era5_cond.sbatch`, `submit_ice_era5_cond.sh` |
 | `xp_05_decoder_partition_of_unity.md` | `partition_of_unity`; variant `fmpuro`: `flow_matching.prev_rollout` | `model/partition_of_unity.py`, `model/model.py` (`predict_decoders`; `_fm_rollout_prev`), `datasets/tokenizer_masking.py`, `datasets/stream_data.py` |
 
 **Docs live in `../WeatherGenerator-configs/docs/`:**
@@ -106,6 +107,7 @@ bash slurm_submissions/submit_ice_era5_fmpuro.sh # xp_05 variant fmpuro: rollout
 bash slurm_submissions/submit_ocean_pu.sh      # partition of unity on d5xirkmf, surface decoder (SMOKE=1 first)
 bash slurm_submissions/submit_ice_era5_rad.sh  # xp_06: ice + ERA5 + ssrd/strd from scratch (SMOKE=1 first), eval vs inf_ice_era5_base
 sbatch -J ice_rad_c2long -t 04:00:00 slurm_submissions/ice_era5_rad_c2_long.sbatch  # xp_06: base at S2 chkpt 2 + eval vs rad c2, 90-day rollouts (rad c2, base c2, base)
+bash slurm_submissions/submit_ice_era5_cond.sh # xp_07: train_encoder + AdaLN forcing, short S1 (8) -> S2 (3) -> post (SMOKE=1 first)
 ```
 
 Always pass `--mini-epoch N` (`_latest` exists only every 250 batches).
