@@ -24,7 +24,8 @@ WG=${WG:-/e/project1/weatherai/beauchamp1/WeatherGenerator}
 CFG=../WeatherGenerator-configs/config
 WD=/e/scratch/weatherai/shared_work
 STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/ice_era5_rad/")
-COND=(--config "$CFG/forcing_conditioning.yml")   # A + B (also kept in the run config)
+COND=(--config "$CFG/forcing_conditioning.yml")   # A + B, with_fsdp False (also kept in the run config)
+NOFSDP=(with_fsdp=False)   # inference of the DDP-trained model
 S1_ID=${S1_ID:-ice_era5_cond_s1};  S1_EPOCHS=${S1_EPOCHS:-8}    # short recipe
 S2_ID=${S2_ID:-ice_era5_cond_s2};  S2_EPOCHS=${S2_EPOCHS:-3}    # short recipe
 INF_ID=${INF_ID:-inf_ice_era5_cond}
@@ -66,7 +67,7 @@ case "$PHASE" in
   post)  # inference (32 dates) + FastEval vs rad c2 and base c2 + 90-day rollouts, in one job
     rm -rf "${WD:?}/results/$INF_ID"
     run uv run --offline inference --from-run-id "$S2_ID" --mini-epoch "$S2_EPOCHS" --run-id "$INF_ID" \
-      --config "$CFG/inference_ice_era5.yml" --options "${SAME_DATES[@]}" "${STREAMS[@]}"
+      --config "$CFG/inference_ice_era5.yml" --options "${SAME_DATES[@]}" "${STREAMS[@]}" "${NOFSDP[@]}"
     plots "$INF_ID"
     mkdir -p config/evaluate
     EV="config/evaluate/eval_${INF_ID}_vs_rad_base.yml"
@@ -96,7 +97,7 @@ PY
         --options test_config.start_date="${start}T00:00" test_config.end_date="${end}T00:00" \
                   test_config.shuffle=False test_config.samples_per_mini_epoch=1 \
                   test_config.output.num_samples=1 test_config.forecast.num_steps=90 \
-                  data_loading.num_workers=1 "${STREAMS[@]}" \
+                  data_loading.num_workers=1 "${STREAMS[@]}" "${NOFSDP[@]}" \
         && uv run --offline python scripts/plot_seaice.py "$WD"/results/"$rid"/validation_chkpt*_rank0000.zip \
              --samples 0 --vars aice hi --days 1 15 30 60 90 --animate --anim-format gif --timeseries \
              --label "$rid" --out-dir "$WD/results/$rid/figs_seaice" \
