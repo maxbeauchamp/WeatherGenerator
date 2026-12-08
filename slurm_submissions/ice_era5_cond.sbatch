@@ -3,7 +3,8 @@
 #   A. forcing_reinjection.train_encoder: True  (the encoder learns ERA5 as a forcing, at every step)
 #   B. forcing_reinjection.conditioning: per-token AdaLN in every forecast block
 #      (model/forcing_injection.py ForcingConditioner, model/engines.py ForecastingEngine dim_aux)
-# Both come from the overlay config ../WeatherGenerator-configs/config/forcing_conditioning.yml.
+# Both come from the overlay config ../WeatherGenerator-configs/config/forcing_conditioning.yml,
+# given after the train config in the same list: --config train.yml forcing_conditioning.yml.
 # Short recipe (JUPITER instabilities): S1 8 mini-epochs (2-day rollouts), S2 3 (7-day rollouts).
 # Phases: s1 | s2 | post (inference on the 32 dates + FastEval vs rad c2 and base c2 + 90-day rollouts)
 # Submit from a LOGIN node: bash slurm_submissions/submit_ice_era5_cond.sh   (SMOKE=1 first)
@@ -24,7 +25,8 @@ WG=${WG:-/e/project1/weatherai/beauchamp1/WeatherGenerator}
 CFG=../WeatherGenerator-configs/config
 WD=/e/scratch/weatherai/shared_work
 STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/ice_era5_rad/")
-COND=(--config "$CFG/forcing_conditioning.yml")   # A + B, with_fsdp False (also kept in the run config)
+# overlay given in the SAME --config list (a second --config flag replaces the first one)
+COND=("$CFG/forcing_conditioning.yml")   # A + B, DDP static graph (also kept in the run config)
 NOFSDP=(with_fsdp=False)   # inference of the DDP-trained model
 S1_ID=${S1_ID:-ice_era5_cond_s1};  S1_EPOCHS=${S1_EPOCHS:-8}    # short recipe
 S2_ID=${S2_ID:-ice_era5_cond_s2};  S2_EPOCHS=${S2_EPOCHS:-3}    # short recipe
