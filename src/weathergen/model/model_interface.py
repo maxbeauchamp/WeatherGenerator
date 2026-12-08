@@ -69,12 +69,19 @@ def init_model_and_shard(
 
     if with_ddp and not with_fsdp:
         # create DDP model if running without FSDP
+        # ddp_static_graph (xp_07): parameters used several times per iteration (encoder re-run
+        # with gradient for the forcing, decoder heads at every rollout step) with activation
+        # checkpointing; requires the same set of used parameters at every iteration
+        static_graph = bool(cf.get("ddp_static_graph", False))
         model = torch.nn.parallel.DistributedDataParallel(
             model,
             broadcast_buffers=True,
-            find_unused_parameters=cf.get("ddp_find_unused_parameters", True),
+            find_unused_parameters=(
+                False if static_graph else cf.get("ddp_find_unused_parameters", True)
+            ),
             gradient_as_bucket_view=True,
             bucket_cap_mb=512,
+            static_graph=static_graph,
         )
 
     elif with_ddp and with_fsdp:
