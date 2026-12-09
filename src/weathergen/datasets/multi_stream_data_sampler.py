@@ -292,7 +292,9 @@ Set repeat_data_in_mini_epoch to True if this is undesired."
                     # check if fname is a valid path to allow for simple overwriting
                     filename = fname
                 else:
-                    filenames = [pathlib.Path(path) / fname for path in cf.data_paths]
+                    # an absolute path of another machine: look for its file name in data_paths
+                    rel = pathlib.Path(fname.name) if fname.is_absolute() else fname
+                    filenames = [pathlib.Path(path) / rel for path in cf.data_paths]
 
                     filename = next((f for f in filenames if f.exists()), None)
                     if filename is None:
