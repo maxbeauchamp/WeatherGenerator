@@ -14,7 +14,12 @@
 # one has finished.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-if [[ -z "${SITE:-}" ]]; then [[ "$(hostname)" == cassandra* ]] && SITE=cassandra || SITE=jupiter; fi
+if [[ -z "${SITE:-}" ]]; then   # LSF (bsub) without SLURM (sbatch) -> CASSANDRA
+  if command -v bsub > /dev/null && ! command -v sbatch > /dev/null; then SITE=cassandra
+  elif [[ "$(hostname -f 2> /dev/null || hostname)" == *cassandra* ]]; then SITE=cassandra
+  else SITE=jupiter; fi
+fi
+echo "site: $SITE (force with SITE=jupiter|cassandra)"
 case "$SITE" in
   jupiter)
     ACCOUNT=${ACCOUNT:-e-ext-2025e01-128}
