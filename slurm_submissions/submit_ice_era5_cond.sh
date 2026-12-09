@@ -6,28 +6,57 @@
 #   bash slurm_submissions/submit_ice_era5_cond.sh            # s1 -> s2 -> post
 #   PHASES="s2 post" bash slurm_submissions/submit_ice_era5_cond.sh   # resume the chain
 # Options (environment): S1_EPOCHS=8 S2_EPOCHS=3, ACCOUNT, PHASES.
+# Machine: SITE=jupiter (SLURM, default) | cassandra (LSF; detected from the host name). On CASSANDRA:
+#   PROJECT=0732 (bsub -P), QUEUE=g_long (24 h; g_medium 6 h), NGPUS=4, WD=$WORK/shared_work;
+#   the job script runs through slurm_submissions/lsf/run_sbatch.sh (one process per GPU).
 # sbatch --dependency crashed on JUPITER (2026-11-26, runbook §7): if a job id comes back empty,
 # the chain stops here and prints the command to submit the next phase by hand when the previous
 # one has finished.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-ACCOUNT=${ACCOUNT:-e-ext-2025e01-128}
-LOGDIR=${LOGDIR:-/e/scratch/weatherai/shared_work/logs/ice_era5_cond}
+if [[ -z "${SITE:-}" ]]; then [[ "$(hostname)" == cassandra* ]] && SITE=cassandra || SITE=jupiter; fi
+case "$SITE" in
+  jupiter)
+    ACCOUNT=${ACCOUNT:-e-ext-2025e01-128}
+    export WD=${WD:-/e/scratch/weatherai/shared_work}
+    declare -A TIME=([s1]=12:00:00 [s2]=12:00:00 [post]=03:00:00) ;;
+  cassandra)
+    PROJECT=${PROJECT:-0732}; QUEUE=${QUEUE:-g_long}; NGPUS=${NGPUS:-4}
+    export WD=${WD:-${WORK:?WORK not set}/shared_work}
+    export WG=${WG:-$(cd "$HERE/.." && pwd)}
+    # g_long allows 24 h: S1 and S2 get more time than on JUPITER (12 h)
+    declare -A TIME=([s1]=24:00 [s2]=24:00 [post]=03:00) ;;
+  *) echo "unknown SITE=$SITE (jupiter | cassandra)"; exit 1 ;;
+esac
+LOGDIR=${LOGDIR:-$WD/logs/ice_era5_cond}
 mkdir -p "$LOGDIR"
-declare -A TIME=([s1]=12:00:00 [s2]=12:00:00 [post]=03:00:00)
 
-sb() {  # sb <phase> <time> [afterok job id] -> prints the job id (empty on failure)
-  local dep=(); [[ -n "${3:-}" ]] && dep=(--dependency="afterok:$3")
-  sbatch --parsable -A "$ACCOUNT" -J "ice_cond_$1" -t "$2" -o "$LOGDIR/%x_%j.out" -e "$LOGDIR/%x_%j.err" \
-    "${dep[@]}" --export=ALL,PHASE="$1" "$HERE/ice_era5_cond.sbatch" 2>/dev/null | grep -E '^[0-9]+$'
+sb() {  # sb <phase> <time> [job id it waits for] -> prints the job id (empty on failure)
+  if [[ "$SITE" == cassandra ]]; then
+    local t=$2; [[ "$t" == *:*:* ]] && t=${t%:*}   # LSF -W takes hh:mm (no seconds)
+    local dep=(); [[ -n "${3:-}" ]] && dep=(-w "done($3)")
+    local ncpu=$((12 * NGPUS))
+    ( export PHASE="$1"
+      bsub -P "$PROJECT" -q "$QUEUE" -J "ice_cond_$1" -W "$t" -n "$ncpu" -R "span[ptile=$ncpu]" \
+        -gpu "num=$NGPUS:j_exclusive=yes" -M 600G -o "$LOGDIR/ice_cond_$1_%J.out" -e "$LOGDIR/ice_cond_$1_%J.err" \
+        "${dep[@]}" bash "$HERE/lsf/run_sbatch.sh" "$HERE/ice_era5_cond.sbatch" 2>&1 ) \
+      | sed -n 's/^Job <\([0-9]*\)> is submitted.*/\1/p'
+  else
+    local dep=(); [[ -n "${3:-}" ]] && dep=(--dependency="afterok:$3")
+    sbatch --parsable -A "$ACCOUNT" -J "ice_cond_$1" -t "$2" -o "$LOGDIR/%x_%j.out" -e "$LOGDIR/%x_%j.err" \
+      "${dep[@]}" --export=ALL,PHASE="$1" "$HERE/ice_era5_cond.sbatch" 2>/dev/null | grep -E '^[0-9]+$'
+  fi
 }
 
 if [[ "${SMOKE:-0}" == "1" ]]; then
   export SMOKE=1 S1_ID=ice_era5_cond_smoke S1_EPOCHS=1 S2_ID=ice_era5_cond_smoke_s2 S2_EPOCHS=1
-  j1=$(sb s1 00:45:00)
+  [[ "$SITE" == cassandra ]] && QUEUE=${QUEUE_SMOKE:-g_short}   # 30 min max, highest GPU priority
+  T=00:45:00; [[ "$SITE" == cassandra ]] && T=00:30:00
+  j1=$(sb s1 $T)
   [[ -z "$j1" ]] && { echo "sbatch failed for the S1 smoke"; exit 1; }
-  j2=$(sb s2 00:45:00 "$j1")
+  j2=$(sb s2 $T "$j1")
   echo "smoke: S1 job $j1, S2 job ${j2:-<not submitted: submit after $j1 with PHASES=s2 and the same SMOKE variables>}"
+  echo "site $SITE, logs $LOGDIR"
   echo "check: grep -E 'Forcing (re-injection|conditioning)|Forcing conditioning code|LossPhysical|s/sec|out of memory' $LOGDIR/ice_cond_s*_*.out"
   exit 0
 fi

@@ -8,6 +8,7 @@
 # Short recipe (JUPITER instabilities): S1 8 mini-epochs (2-day rollouts), S2 3 (7-day rollouts).
 # Phases: s1 | s2 | post (inference on the 32 dates + FastEval vs rad c2 and base c2 + 90-day rollouts)
 # Submit from a LOGIN node: bash slurm_submissions/submit_ice_era5_cond.sh   (SMOKE=1 first)
+# JUPITER (SLURM) or CASSANDRA (LSF, through slurm_submissions/lsf/run_sbatch.sh): see the submit script.
 # Logs: /e/scratch/weatherai/shared_work/logs/ice_era5_cond/<jobname>_<jobid>.out|.err
 # Do not edit the code or the configs used here while the jobs run (no snapshot).
 #SBATCH --job-name=ice_era5_cond
@@ -23,7 +24,7 @@ set -euo pipefail
 PHASE=${PHASE:?PHASE = s1 | s2 | post}
 WG=${WG:-/e/project1/weatherai/beauchamp1/WeatherGenerator}
 CFG=../WeatherGenerator-configs/config
-WD=/e/scratch/weatherai/shared_work
+WD=${WD:-/e/scratch/weatherai/shared_work}   # CASSANDRA: set by submit_ice_era5_cond.sh
 STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/ice_era5_rad/")
 # overlay given in the SAME --config list (a second --config flag replaces the first one)
 COND=("$CFG/forcing_conditioning.yml")   # A + B, DDP static graph (also kept in the run config)

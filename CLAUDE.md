@@ -84,6 +84,11 @@ work, before committing.** Do not leave a feature, config or run undocumented.
   (see `run()` in `slurm_submissions/*.sbatch`).
 - sbatch jobs take **no code snapshot**: do not edit code/configs used by queued or running jobs.
 - The team launcher `../WeatherGenerator-private/hpc/launch-slurm.py` is set aside (pitfalls: `docs/seaice/runbook.md` §8).
+- **CASSANDRA (CMCC, LSF)**: `WORK=/work/cmcc/<user>`, repos in `$WORK/projects/`, inputs in `/data/inputs/WEATHERGENERATOR`,
+  machine config `WEATHERGEN_PRIVATE_CONF=$WORK/projects/WeatherGenerator-configs/config/sites/cassandra.yml`
+  (an empty `WeatherGenerator-private/` must exist next to the repo), runs in `$WORK/shared_work`. Jobs: the same
+  `*.sbatch` scripts through `slurm_submissions/lsf/run_sbatch.sh` (bsub -P <project> -q g_short|g_medium|g_long,
+  `-gpu "num=4"`, `-R span[ptile=<ncpu>]` mandatory); so far wired in `submit_ice_era5_cond.sh` (SITE auto-detected).
 
 ## Do not commit
 
