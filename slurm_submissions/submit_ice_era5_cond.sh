@@ -14,7 +14,7 @@
 # the chain stops here and prints the command to submit the next phase by hand when the previous
 # one has finished.
 set -uo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd -P)   # physical path: ../WeatherGenerator-configs must be the real sibling
 if [[ -z "${SITE:-}" ]]; then   # LSF (bsub) without SLURM (sbatch) -> CASSANDRA
   if command -v bsub > /dev/null && ! command -v sbatch > /dev/null; then SITE=cassandra
   elif [[ "$(hostname -f 2> /dev/null || hostname)" == *cassandra* ]]; then SITE=cassandra
@@ -29,7 +29,7 @@ case "$SITE" in
   cassandra)
     PROJECT=${PROJECT:-0732}; QUEUE=${QUEUE:-g_long}; NGPUS=${NGPUS:-4}
     export WD=${WD:-${WORK:?WORK not set}/shared_work}
-    export WG=${WG:-$(cd "$HERE/.." && pwd)}
+    export WG=${WG:-$(cd "$HERE/.." && pwd -P)}
     # g_long allows 24 h: S1 and S2 get more time than on JUPITER (12 h)
     declare -A TIME=([s1]=24:00 [s2]=24:00 [post]=03:00) ;;
   *) echo "unknown SITE=$SITE (jupiter | cassandra)"; exit 1 ;;
