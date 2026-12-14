@@ -14,6 +14,15 @@
 # the chain stops here and prints the command to submit the next phase by hand when the previous
 # one has finished.
 set -uo pipefail
+# VARIANT=AB (default: train_encoder + AdaLN conditioning) | A (train_encoder only, forcing_conditioning_A.yml):
+# run ids ice_era5_cond{,A}_s1/_s2, inf_ice_era5_cond{,A}; logs in logs/ice_era5_cond{,A}
+VARIANT=${VARIANT:-AB}
+case "$VARIANT" in
+  AB) TAG=cond; export COND_CFG=forcing_conditioning.yml XP07_LABEL="train_encoder + AdaLN forcing (xp_07)" ;;
+  A)  TAG=condA; export COND_CFG=forcing_conditioning_A.yml XP07_LABEL="train_encoder only (xp_07 A)" ;;
+  *) echo "unknown VARIANT=$VARIANT (AB | A)"; exit 1 ;;
+esac
+export S1_ID=${S1_ID:-ice_era5_${TAG}_s1} S2_ID=${S2_ID:-ice_era5_${TAG}_s2} INF_ID=${INF_ID:-inf_ice_era5_${TAG}}
 HERE=$(cd "$(dirname "$0")" && pwd -P)   # physical path: ../WeatherGenerator-configs must be the real sibling
 if [[ -z "${SITE:-}" ]]; then   # LSF (bsub) without SLURM (sbatch) -> CASSANDRA
   if command -v bsub > /dev/null && ! command -v sbatch > /dev/null; then SITE=cassandra
@@ -34,7 +43,7 @@ case "$SITE" in
     declare -A TIME=([s1]=24:00 [s2]=24:00 [post]=03:00) ;;
   *) echo "unknown SITE=$SITE (jupiter | cassandra)"; exit 1 ;;
 esac
-LOGDIR=${LOGDIR:-$WD/logs/ice_era5_cond}
+LOGDIR=${LOGDIR:-$WD/logs/ice_era5_$TAG}
 mkdir -p "$LOGDIR"
 
 sb() {  # sb <phase> <time> [job id it waits for] -> prints the job id (empty on failure)
@@ -43,30 +52,31 @@ sb() {  # sb <phase> <time> [job id it waits for] -> prints the job id (empty on
     local dep=(); [[ -n "${3:-}" ]] && dep=(-w "done($3)")
     local ncpu=$((12 * NGPUS))
     ( export PHASE="$1"
-      bsub -P "$PROJECT" -q "$QUEUE" -J "ice_cond_$1" -W "$t" -n "$ncpu" -R "span[ptile=$ncpu]" \
-        -gpu "num=$NGPUS:j_exclusive=yes" -M $((150 * NGPUS))G -o "$LOGDIR/ice_cond_$1_%J.out" -e "$LOGDIR/ice_cond_$1_%J.err" \
+      bsub -P "$PROJECT" -q "$QUEUE" -J "ice_${TAG}_$1" -W "$t" -n "$ncpu" -R "span[ptile=$ncpu]" \
+        -gpu "num=$NGPUS:j_exclusive=yes" -M $((150 * NGPUS))G -o "$LOGDIR/ice_${TAG}_$1_%J.out" -e "$LOGDIR/ice_${TAG}_$1_%J.err" \
         "${dep[@]}" bash "$HERE/lsf/run_sbatch.sh" "$HERE/ice_era5_cond.sbatch" 2>&1 ) \
       | sed -n 's/^Job <\([0-9]*\)> is submitted.*/\1/p'
   else
     local dep=(); [[ -n "${3:-}" ]] && dep=(--dependency="afterok:$3")
-    sbatch --parsable -A "$ACCOUNT" -J "ice_cond_$1" -t "$2" -o "$LOGDIR/%x_%j.out" -e "$LOGDIR/%x_%j.err" \
+    sbatch --parsable -A "$ACCOUNT" -J "ice_${TAG}_$1" -t "$2" -o "$LOGDIR/%x_%j.out" -e "$LOGDIR/%x_%j.err" \
       "${dep[@]}" --export=ALL,PHASE="$1" "$HERE/ice_era5_cond.sbatch" 2>/dev/null | grep -E '^[0-9]+$'
   fi
 }
 
 if [[ "${SMOKE:-0}" == "1" ]]; then
-  export SMOKE=1 S1_ID=ice_era5_cond_smoke S1_EPOCHS=1 S2_ID=ice_era5_cond_smoke_s2 S2_EPOCHS=1
+  export SMOKE=1 S1_ID=ice_era5_${TAG}_smoke S1_EPOCHS=1 S2_ID=ice_era5_${TAG}_smoke_s2 S2_EPOCHS=1
   [[ "$SITE" == cassandra ]] && QUEUE=${QUEUE_SMOKE:-g_short}   # 30 min max, highest GPU priority
   T=00:45:00; [[ "$SITE" == cassandra ]] && T=00:30:00
   j1=$(sb s1 $T)
   [[ -z "$j1" ]] && { echo "sbatch failed for the S1 smoke"; exit 1; }
   j2=$(sb s2 $T "$j1")
   echo "smoke: S1 job $j1, S2 job ${j2:-<not submitted: submit after $j1 with PHASES=s2 and the same SMOKE variables>}"
-  echo "site $SITE, logs $LOGDIR"
-  echo "check: grep -E 'Forcing (re-injection|conditioning)|Forcing conditioning code|LossPhysical|s/sec|out of memory' $LOGDIR/ice_cond_s*_*.out"
+  echo "site $SITE, variant $VARIANT ($COND_CFG), runs $S1_ID $S2_ID $INF_ID, logs $LOGDIR"
+  echo "check: grep -E 'Forcing (re-injection|conditioning)|Forcing conditioning code|LossPhysical|s/sec|out of memory' $LOGDIR/ice_${TAG}_s*_*.out"
   exit 0
 fi
 
+echo "variant $VARIANT ($COND_CFG): $S1_ID -> $S2_ID -> $INF_ID, logs $LOGDIR"
 read -r -a todo <<< "${PHASES:-s1 s2 post}"
 prev=""
 for i in "${!todo[@]}"; do
@@ -80,4 +90,4 @@ for i in "${!todo[@]}"; do
   echo "$ph: job $j"
   prev=$j
 done
-echo "follow: squeue -u \$USER ; tail -f $LOGDIR/ice_cond_s1_<jobid>.out"
+echo "follow: squeue -u \$USER ; tail -f $LOGDIR/ice_${TAG}_s1_<jobid>.out"

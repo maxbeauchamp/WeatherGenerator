@@ -27,7 +27,8 @@ CFG=../WeatherGenerator-configs/config
 WD=${WD:-/e/scratch/weatherai/shared_work}   # CASSANDRA: set by submit_ice_era5_cond.sh
 STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/ice_era5_rad/")
 # overlay given in the SAME --config list (a second --config flag replaces the first one)
-COND=("$CFG/forcing_conditioning.yml")   # A + B, DDP static graph (also kept in the run config)
+# COND_CFG: forcing_conditioning.yml (A + B, default) | forcing_conditioning_A.yml (A only)
+COND=("$CFG/${COND_CFG:-forcing_conditioning.yml}")   # DDP static graph (also kept in the run config)
 NOFSDP=(with_fsdp=False)   # inference of the DDP-trained model
 S1_ID=${S1_ID:-ice_era5_cond_s1};  S1_EPOCHS=${S1_EPOCHS:-8}    # short recipe
 S2_ID=${S2_ID:-ice_era5_cond_s2};  S2_EPOCHS=${S2_EPOCHS:-3}    # short recipe
@@ -81,7 +82,7 @@ tpl, out, wd, cond, rad, base = sys.argv[1:]
 txt = open(tpl).read()
 def cfg(rid): return yaml.safe_load(txt.replace("__RUN__", rid).replace("__WD__", wd))
 c = cfg(cond)
-c["run_ids"][cond]["label"] = "ice + ERA5 + ssrd/strd, train_encoder + AdaLN forcing (xp_07)"
+c["run_ids"][cond]["label"] = "ice + ERA5 + ssrd/strd, " + os.environ.get("XP07_LABEL", "train_encoder + AdaLN forcing (xp_07)")
 for rid, lab in ((rad, "ice + ERA5 + ssrd/strd (xp_06, S2 chkpt 2)"),
                  (base, "ice + ERA5 base (S2 chkpt 2)")):
     if os.path.isdir(f"{wd}/results/{rid}"):
