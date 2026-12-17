@@ -16,6 +16,8 @@ CPUS=${LSB_DJOB_NUMPROC:-$(nproc)}
 export SLURM_JOB_ID=${LSB_JOBID:-$$} SLURM_JOB_NUM_NODES=1 SLURM_JOB_NODELIST=$(hostname -s)
 export SLURM_NTASKS=$NT SLURM_CPUS_PER_TASK=$(( CPUS / NT > 0 ? CPUS / NT : 1 ))
 export SLURM_JOB_NAME=${LSB_JOBNAME:-lsf}
+# a rank that times out in NCCL tears down and exits instead of hanging
+export TORCH_NCCL_ASYNC_ERROR_HANDLING=${TORCH_NCCL_ASYNC_ERROR_HANDLING:-1}
 
 srun() {  # srun [options ignored] cmd args...: one process per GPU, all must succeed
   # Each task runs in its own process group (setsid): on failure (or when the job is killed) the
@@ -31,15 +33,32 @@ srun() {  # srun [options ignored] cmd args...: one process per GPU, all must su
   _kill_tasks() { local p; for p in "${pids[@]}"; do kill -TERM -- "-$p" 2>/dev/null; done
                   sleep 20; for p in "${pids[@]}"; do kill -KILL -- "-$p" 2>/dev/null; done; }
   trap '_kill_tasks; exit 143' TERM INT
-  # wait for the first task to end: if it failed, stop all the others at once
-  local left=${#pids[@]} r
-  while (( left > 0 )); do
-    wait -n; r=$?
-    left=$((left - 1))
-    if (( r != 0 )); then
-      rc=$r; echo "srun (LSF): a task exited with $r, stopping the others" >&2
-      _kill_tasks; wait 2>/dev/null; break
+  # Poll the tasks. A failed task stops the others at once. A task that ends while the others
+  # keep running also means trouble: WeatherGenerator catches a crash on one rank, prints it and
+  # exits 0 when world_size > 1, while the other ranks wait for it in NCCL (job 95076). So after
+  # the first task ends, the others get SRUN_GRACE seconds (default 900) to end too, else they
+  # are killed and the job fails (rc 124).
+  local grace=${SRUN_GRACE:-900} t_first=-1 alive r p
+  local -A ended=()
+  while true; do
+    alive=0
+    for i in "${!pids[@]}"; do
+      [[ -n "${ended[$i]:-}" ]] && continue
+      p=${pids[$i]}
+      if kill -0 "$p" 2>/dev/null; then alive=$((alive + 1)); continue; fi
+      wait "$p"; r=$?; ended[$i]=$r
+      (( t_first < 0 )) && t_first=$SECONDS
+      if (( r != 0 )); then
+        rc=$r; echo "srun (LSF): task $i exited with $r, stopping the others" >&2
+        _kill_tasks; wait 2>/dev/null; trap - TERM INT; return $rc
+      fi
+    done
+    (( alive == 0 )) && break
+    if (( t_first >= 0 && SECONDS - t_first > grace )); then
+      echo "srun (LSF): $alive task(s) still running ${grace} s after another one ended: killing them" >&2
+      _kill_tasks; wait 2>/dev/null; rc=124; break
     fi
+    sleep 5
   done
   trap - TERM INT
   return $rc
