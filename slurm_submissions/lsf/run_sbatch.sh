@@ -48,24 +48,18 @@ srun() {  # srun [options ignored] cmd args...: one process per GPU, all must su
   # exits 0 when world_size > 1, while the other ranks wait for it in NCCL (job 95076). So after
   # the first task ends, the others get SRUN_GRACE seconds (default 900) to end too, else they
   # are killed and the job fails (rc 124).
-  # Stall watchdog: a task whose log has not changed for SRUN_STALL seconds (default 3600, 0 = off)
-  # is hung (a rank stuck in the driver never ends): all tasks are killed (rc 125).
-  local grace=${SRUN_GRACE:-900} stall=${SRUN_STALL:-3600} t_first=-1 alive r p age
+  # Stall watchdog: when NO task log has changed for SRUN_STALL seconds (default 3600, 0 = off),
+  # the job is hung (a rank stuck in the driver never ends, the others wait in NCCL): all tasks
+  # are killed (rc 125). Only rank 0 prints training progress, so the newest log counts, not each
+  # one (a per-task check killed the healthy job 100141).
+  local grace=${SRUN_GRACE:-900} stall=${SRUN_STALL:-3600} t_first=-1 alive r p age newest
   local -A ended=()
   while true; do
     alive=0
     for i in "${!pids[@]}"; do
       [[ -n "${ended[$i]:-}" ]] && continue
       p=${pids[$i]}
-      if kill -0 "$p" 2>/dev/null; then
-        alive=$((alive + 1))
-        age=$(( $(date +%s) - $(stat -c %Y "${logs[$i]}" 2>/dev/null || date +%s) ))
-        if (( stall > 0 && age > stall )); then
-          echo "srun (LSF): task $i printed nothing for ${age} s: hung, killing all tasks" >&2
-          _kill_tasks; wait 2>/dev/null; trap - TERM INT; return 125
-        fi
-        continue
-      fi
+      if kill -0 "$p" 2>/dev/null; then alive=$((alive + 1)); continue; fi
       wait "$p"; r=$?; ended[$i]=$r
       (( t_first < 0 )) && t_first=$SECONDS
       if (( r != 0 )); then
@@ -74,6 +68,14 @@ srun() {  # srun [options ignored] cmd args...: one process per GPU, all must su
       fi
     done
     (( alive == 0 )) && break
+    if (( stall > 0 )); then
+      newest=$(stat -c %Y "${logs[@]}" 2>/dev/null | sort -n | tail -1)
+      age=$(( $(date +%s) - ${newest:-$(date +%s)} ))
+      if (( age > stall )); then
+        echo "srun (LSF): no task printed anything for ${age} s: hung, killing all tasks" >&2
+        _kill_tasks; wait 2>/dev/null; trap - TERM INT; return 125
+      fi
+    fi
     if (( t_first >= 0 && SECONDS - t_first > grace )); then
       echo "srun (LSF): $alive task(s) still running ${grace} s after another one ended: killing them" >&2
       _kill_tasks; wait 2>/dev/null; rc=124; break
