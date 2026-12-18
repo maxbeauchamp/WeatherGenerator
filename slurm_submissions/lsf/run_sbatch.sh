@@ -18,18 +18,28 @@ export SLURM_NTASKS=$NT SLURM_CPUS_PER_TASK=$(( CPUS / NT > 0 ? CPUS / NT : 1 ))
 export SLURM_JOB_NAME=${LSB_JOBNAME:-lsf}
 # a rank that times out in NCCL tears down and exits instead of hanging
 export TORCH_NCCL_ASYNC_ERROR_HANDLING=${TORCH_NCCL_ASYNC_ERROR_HANDLING:-1}
+# No core dumps: a crashed CUDA process that writes its core can stay alive for hours holding
+# its GPU, so the other ranks never see it end (CASSANDRA job 98521, n182).
+ulimit -c 0
+# Each task's output also goes to a live log (LSF writes -o/-e only at job end); unbuffered so
+# the log shows progress, which the stall watchdog below uses.
+export PYTHONUNBUFFERED=1
+SRUN_LOGDIR=${SRUN_LOGDIR:-${LS_SUBCWD:-$PWD}}
 
 srun() {  # srun [options ignored] cmd args...: one process per GPU, all must succeed
   # Each task runs in its own process group (setsid): on failure (or when the job is killed) the
   # whole group is killed, including the python child of `uv run` and its data-loader workers.
   # (Killing only the `uv run` pid left orphans holding the GPUs, CASSANDRA job 83979.)
   while [[ $# -gt 0 && "$1" == -* ]]; do shift; done
-  local gpus pids=() rc=0 i
+  local gpus pids=() logs=() rc=0 i
   read -r -a gpus <<< "$LSF_GPU_LIST"
   for i in "${!gpus[@]}"; do
-    SLURM_PROCID=$i SLURM_LOCALID=$i CUDA_VISIBLE_DEVICES=${gpus[$i]} setsid "$@" &
+    logs[$i]="$SRUN_LOGDIR/lsf_${SLURM_JOB_ID}_task$i.log"
+    SLURM_PROCID=$i SLURM_LOCALID=$i CUDA_VISIBLE_DEVICES=${gpus[$i]} setsid "$@" \
+      > >(tee -a "${logs[$i]}") 2> >(tee -a "${logs[$i]}" >&2) &
     pids+=($!)
   done
+  echo "srun (LSF): live task logs ${logs[*]}" >&2
   _kill_tasks() { local p; for p in "${pids[@]}"; do kill -TERM -- "-$p" 2>/dev/null; done
                   sleep 20; for p in "${pids[@]}"; do kill -KILL -- "-$p" 2>/dev/null; done; }
   trap '_kill_tasks; exit 143' TERM INT
@@ -38,14 +48,24 @@ srun() {  # srun [options ignored] cmd args...: one process per GPU, all must su
   # exits 0 when world_size > 1, while the other ranks wait for it in NCCL (job 95076). So after
   # the first task ends, the others get SRUN_GRACE seconds (default 900) to end too, else they
   # are killed and the job fails (rc 124).
-  local grace=${SRUN_GRACE:-900} t_first=-1 alive r p
+  # Stall watchdog: a task whose log has not changed for SRUN_STALL seconds (default 3600, 0 = off)
+  # is hung (a rank stuck in the driver never ends): all tasks are killed (rc 125).
+  local grace=${SRUN_GRACE:-900} stall=${SRUN_STALL:-3600} t_first=-1 alive r p age
   local -A ended=()
   while true; do
     alive=0
     for i in "${!pids[@]}"; do
       [[ -n "${ended[$i]:-}" ]] && continue
       p=${pids[$i]}
-      if kill -0 "$p" 2>/dev/null; then alive=$((alive + 1)); continue; fi
+      if kill -0 "$p" 2>/dev/null; then
+        alive=$((alive + 1))
+        age=$(( $(date +%s) - $(stat -c %Y "${logs[$i]}" 2>/dev/null || date +%s) ))
+        if (( stall > 0 && age > stall )); then
+          echo "srun (LSF): task $i printed nothing for ${age} s: hung, killing all tasks" >&2
+          _kill_tasks; wait 2>/dev/null; trap - TERM INT; return 125
+        fi
+        continue
+      fi
       wait "$p"; r=$?; ended[$i]=$r
       (( t_first < 0 )) && t_first=$SECONDS
       if (( r != 0 )); then

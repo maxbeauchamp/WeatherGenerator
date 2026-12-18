@@ -46,6 +46,7 @@ case "$SITE" in
 esac
 LOGDIR=${LOGDIR:-$WD/logs/ice_era5_$TAG}
 mkdir -p "$LOGDIR"
+export SRUN_LOGDIR="$LOGDIR"   # CASSANDRA: live per-task logs lsf_<jobid>_task<i>.log (lsf/run_sbatch.sh)
 
 sb() {  # sb <phase> <time> [job id it waits for] -> prints the job id (empty on failure)
   if [[ "$SITE" == cassandra ]]; then
