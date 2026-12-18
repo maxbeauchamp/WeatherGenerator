@@ -9,6 +9,7 @@
 # Machine: SITE=jupiter (SLURM, default) | cassandra (LSF; detected from the host name). On CASSANDRA:
 #   PROJECT=0732 (bsub -P), QUEUE=g_long (24 h; g_medium 6 h), NGPUS=4 (12 cores, 150 GB each),
 #   WD=$WORK/shared_work; fewer GPUs start sooner (e.g. NGPUS=2 SMOKE=1);
+#   LSF_EXTRA: extra bsub options (LSF_EXTRA="-m n181-ibc": run on that host only);
 #   the job script runs through slurm_submissions/lsf/run_sbatch.sh (one process per GPU).
 # sbatch --dependency crashed on JUPITER (2026-11-26, runbook §7): if a job id comes back empty,
 # the chain stops here and prints the command to submit the next phase by hand when the previous
@@ -52,7 +53,8 @@ sb() {  # sb <phase> <time> [job id it waits for] -> prints the job id (empty on
     local dep=(); [[ -n "${3:-}" ]] && dep=(-w "done($3)")
     local ncpu=$((12 * NGPUS))
     ( export PHASE="$1"
-      bsub -P "$PROJECT" -q "$QUEUE" -J "ice_${TAG}_$1" -W "$t" -n "$ncpu" -R "span[ptile=$ncpu]" \
+      # shellcheck disable=SC2086  # LSF_EXTRA: extra bsub options, e.g. LSF_EXTRA="-m n181-ibc"
+      bsub -P "$PROJECT" -q "$QUEUE" -J "ice_${TAG}_$1" -W "$t" -n "$ncpu" -R "span[ptile=$ncpu]" ${LSF_EXTRA:-} \
         -gpu "num=$NGPUS:j_exclusive=yes" -M $((150 * NGPUS))G -o "$LOGDIR/ice_${TAG}_$1_%J.out" -e "$LOGDIR/ice_${TAG}_$1_%J.err" \
         "${dep[@]}" bash "$HERE/lsf/run_sbatch.sh" "$HERE/ice_era5_cond.sbatch" 2>&1 ) \
       | sed -n 's/^Job <\([0-9]*\)> is submitted.*/\1/p'
