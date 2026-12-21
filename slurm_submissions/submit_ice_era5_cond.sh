@@ -15,13 +15,18 @@
 # the chain stops here and prints the command to submit the next phase by hand when the previous
 # one has finished.
 set -uo pipefail
-# VARIANT=AB (default: train_encoder + AdaLN conditioning) | A (train_encoder only, forcing_conditioning_A.yml):
-# run ids ice_era5_cond{,A}_s1/_s2, inf_ice_era5_cond{,A}; logs in logs/ice_era5_cond{,A}
+# VARIANT=AB (default: train_encoder + AdaLN conditioning) | A (train_encoder only, forcing_conditioning_A.yml)
+#   | A40 (A, ERA5 north of 40N, xp_08) | A40dd (A40 + degree-day stream DD, xp_09):
+# run ids ice_era5_<tag>_s1/_s2, inf_ice_era5_<tag> (tag cond, condA, condA40, condA40dd); logs in logs/ice_era5_<tag>
 VARIANT=${VARIANT:-AB}
 case "$VARIANT" in
   AB) TAG=cond; export COND_CFG=forcing_conditioning.yml XP07_LABEL="train_encoder + AdaLN forcing (xp_07)" ;;
   A)  TAG=condA; export COND_CFG=forcing_conditioning_A.yml XP07_LABEL="train_encoder only (xp_07 A)" ;;
-  *) echo "unknown VARIANT=$VARIANT (AB | A)"; exit 1 ;;
+  A40) TAG=condA40; export COND_CFG=forcing_conditioning_A.yml STREAMS_DIR=ice_era5_rad_n40 \
+         XP07_LABEL="train_encoder only, ERA5 north of 40N (xp_08)" ;;
+  A40dd) TAG=condA40dd; export COND_CFG=forcing_conditioning_A_dd.yml STREAMS_DIR=ice_era5_rad_n40_dd \
+         XP07_LABEL="train_encoder only, ERA5 north of 40N + degree days (xp_09)" ;;
+  *) echo "unknown VARIANT=$VARIANT (AB | A | A40 | A40dd)"; exit 1 ;;
 esac
 export S1_ID=${S1_ID:-ice_era5_${TAG}_s1} S2_ID=${S2_ID:-ice_era5_${TAG}_s2} INF_ID=${INF_ID:-inf_ice_era5_${TAG}}
 HERE=$(cd "$(dirname "$0")" && pwd -P)   # physical path: ../WeatherGenerator-configs must be the real sibling

@@ -25,7 +25,8 @@ PHASE=${PHASE:?PHASE = s1 | s2 | post}
 WG=${WG:-/e/project1/weatherai/beauchamp1/WeatherGenerator}
 CFG=../WeatherGenerator-configs/config
 WD=${WD:-/e/scratch/weatherai/shared_work}   # CASSANDRA: set by submit_ice_era5_cond.sh
-STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/ice_era5_rad/")
+# STREAMS_DIR: ice_era5_rad (default) | ice_era5_rad_n40 (ERA5 north of 40N, xp_08) | ice_era5_rad_n40_dd (+ degree days, xp_09)
+STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/${STREAMS_DIR:-ice_era5_rad}/")
 # overlay given in the SAME --config list (a second --config flag replaces the first one)
 # COND_CFG: forcing_conditioning.yml (A + B, default) | forcing_conditioning_A.yml (A only)
 COND=("$CFG/${COND_CFG:-forcing_conditioning.yml}")   # DDP static graph (also kept in the run config)
@@ -75,17 +76,18 @@ case "$PHASE" in
     plots "$INF_ID"
     mkdir -p config/evaluate
     EV="config/evaluate/eval_${INF_ID}_vs_rad_base.yml"
-    uv run --offline python - "$CFG/evaluate/eval_ice_era5.yml" "$EV" "$WD" "$INF_ID" \
-      inf_ice_era5_rad_c2 inf_ice_era5_base_c2 <<'PY'
+    # EVAL_REFS: reference inferences "run_id=label;..." (each one only if present in $WD/results)
+    EVAL_REFS=${EVAL_REFS:-"inf_ice_era5_rad_c2=ice + ERA5 + ssrd/strd (xp_06, S2 chkpt 2);inf_ice_era5_base_c2=ice + ERA5 base (S2 chkpt 2);inf_ice_era5_condA=ice + ERA5 + ssrd/strd, train_encoder only (xp_07 A)"}
+    uv run --offline python - "$CFG/evaluate/eval_ice_era5.yml" "$EV" "$WD" "$INF_ID" "$EVAL_REFS" <<'PY'
 import os, sys, yaml
-tpl, out, wd, cond, rad, base = sys.argv[1:]
+tpl, out, wd, cond, refs = sys.argv[1:]
 txt = open(tpl).read()
 def cfg(rid): return yaml.safe_load(txt.replace("__RUN__", rid).replace("__WD__", wd))
 c = cfg(cond)
 c["run_ids"][cond]["label"] = "ice + ERA5 + ssrd/strd, " + os.environ.get("XP07_LABEL", "train_encoder + AdaLN forcing (xp_07)")
-for rid, lab in ((rad, "ice + ERA5 + ssrd/strd (xp_06, S2 chkpt 2)"),
-                 (base, "ice + ERA5 base (S2 chkpt 2)")):
-    if os.path.isdir(f"{wd}/results/{rid}"):
+for ref in filter(None, refs.split(";")):
+    rid, lab = ref.split("=", 1)
+    if rid != cond and os.path.isdir(f"{wd}/results/{rid}"):
         c["run_ids"][rid] = cfg(rid)["run_ids"][rid]
         c["run_ids"][rid]["label"] = lab
 yaml.safe_dump(c, open(out, "w"), sort_keys=False)
@@ -107,7 +109,7 @@ PY
              --label "$rid" --out-dir "$WD/results/$rid/figs_seaice" \
         && echo ">> $rid: done" || echo ">> $rid: FAILED"
     done
-    echo ">> compare with inf_ice_era5_rad_c2_long_* and inf_ice_era5_base_c2_long_* (xp_06)"
+    echo ">> compare with inf_ice_era5_{rad_c2,base_c2,condA}_long_* (xp_06, xp_07)"
     ;;
   *) echo "unknown PHASE=$PHASE"; exit 2 ;;
 esac
