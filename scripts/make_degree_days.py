@@ -21,6 +21,7 @@ training years.
 
 import argparse
 import logging
+import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -60,6 +61,7 @@ def daily_mean(values: NDArray, dates: NDArray) -> tuple[NDArray, NDArray]:
 
 def _read_year(args):
     path, year, var, freq, grid_idx, block = args
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")  # spawned worker
     import anemoi.datasets as anemoi_datasets
 
     ds = anemoi_datasets.open_dataset(
@@ -128,9 +130,14 @@ def main():
     _logger.info(f"{len(grid_idx)} / {len(lats)} points north of {a.lat_min}")
 
     years = range(a.first_year - 1, a.last_year + 1)  # one year before: 366-day window
-    with ProcessPoolExecutor(a.jobs) as pool:
-        tasks = [(a.era5, y, a.var, a.frequency, grid_idx, a.block) for y in years]
-        parts = list(pool.map(_read_year, tasks))
+    tasks = [(a.era5, y, a.var, a.frequency, grid_idx, a.block) for y in years]
+    if a.jobs <= 1:  # serial: errors show directly
+        parts = [_read_year(t) for t in tasks]
+    else:
+        # spawn, not fork: the parent has opened the zarr (threads); forked workers died at start
+        # (BrokenProcessPool after 12 s, CASSANDRA jobs 105901-105917)
+        with ProcessPoolExecutor(a.jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
+            parts = list(pool.map(_read_year, tasks))
     days = np.concatenate([d for d, _ in parts])
     t_daily = np.concatenate([t for _, t in parts])
     assert np.all(np.diff(days).astype(int) == 1), "missing days"
