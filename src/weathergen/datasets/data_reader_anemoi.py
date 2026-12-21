@@ -17,8 +17,8 @@ from anemoi.datasets.data import MissingDateError
 from anemoi.datasets.data.dataset import Dataset
 from numpy.typing import NDArray
 from omegaconf import OmegaConf
-
 from weathergen.common.config import timedelta_to_str
+
 from weathergen.datasets.data_reader_base import (
     DataReaderTimestep,
     ReaderData,
@@ -26,6 +26,7 @@ from weathergen.datasets.data_reader_base import (
     TIndex,
     check_reader_data,
 )
+from weathergen.datasets.domain import domain_indices
 from weathergen.train.utils import Stage
 from weathergen.utils.distributed import is_root
 
@@ -119,6 +120,17 @@ class DataReaderAnemoi(DataReaderTimestep):
         # caches lats and lons
         self.latitudes = _clip_lat(ds.latitudes)
         self.longitudes = _clip_lon(ds.longitudes)
+
+        # optional spatial domain (stream config `domain`, as in the grep reader of the sea-ice
+        # work): only the grid points inside are returned. Off (None) = the whole grid.
+        self.grid_idx = domain_indices(stream_info.get("domain"), self.latitudes, self.longitudes)
+        if self.grid_idx is not None:
+            _logger.info(
+                f"{stream_info['name']}: domain {dict(stream_info['domain'])} keeps "
+                f"{len(self.grid_idx)} / {len(self.latitudes)} points"
+            )
+            self.latitudes = self.latitudes[self.grid_idx]
+            self.longitudes = self.longitudes[self.grid_idx]
 
         # select/filter requested source channels
         if stream_info.get(str(stage) + "_source_channels") is None:
@@ -219,6 +231,8 @@ class DataReaderAnemoi(DataReaderTimestep):
         # sampling is required here
         try:
             data = self.ds[didx_start:didx_end][:, :, self.ens_member].astype(np.float32)
+            if self.grid_idx is not None:  # stream `domain`: (time, channel, grid) -> points inside
+                data = data[:, :, self.grid_idx]
         except MissingDateError as e:
             _logger.debug(f"Date not present in anemoi dataset: {str(e)}. Skipping.")
             return ReaderData.empty(
