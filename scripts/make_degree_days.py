@@ -129,9 +129,8 @@ def main():
 
     years = range(a.first_year - 1, a.last_year + 1)  # one year before: 366-day window
     with ProcessPoolExecutor(a.jobs) as pool:
-        parts = list(
-            pool.map(_read_year, [(a.era5, y, a.var, a.frequency, grid_idx, a.block) for y in years])
-        )
+        tasks = [(a.era5, y, a.var, a.frequency, grid_idx, a.block) for y in years]
+        parts = list(pool.map(_read_year, tasks))
     days = np.concatenate([d for d, _ in parts])
     t_daily = np.concatenate([t for _, t in parts])
     assert np.all(np.diff(days).astype(int) == 1), "missing days"
