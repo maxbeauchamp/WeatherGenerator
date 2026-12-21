@@ -59,13 +59,19 @@ def daily_mean(values: NDArray, dates: NDArray) -> tuple[NDArray, NDArray]:
 
 
 def _read_year(args):
-    path, year, var, freq, grid_idx = args
+    path, year, var, freq, grid_idx, block = args
     import anemoi.datasets as anemoi_datasets
 
     ds = anemoi_datasets.open_dataset(
         path, start=f"{year}-01-01", end=f"{year}-12-31", frequency=freq, select=[var]
     )
-    vals = ds[:][:, 0, 0, :][:, grid_idx].astype(np.float32)  # (time, var, ens, grid) -> (t, pts)
+    # read by blocks of times: an anemoi selection may still load every variable of the zarr
+    # chunks, and a whole year at once ran out of memory (CASSANDRA job 105901)
+    blocks = [
+        ds[i : i + block][:, 0, 0, :][:, grid_idx].astype(np.float32)  # (t, var, ens, grid)
+        for i in range(0, len(ds), block)
+    ]
+    vals = np.concatenate(blocks)
     days, t_daily = daily_mean(vals, np.asarray(ds.dates))
     _logger.info(f"{year}: {len(ds.dates)} times -> {len(days)} days")
     return days, t_daily
@@ -108,7 +114,8 @@ def main():
     p.add_argument("--first-year", type=int, default=1993, help="first output year")
     p.add_argument("--last-year", type=int, default=2024)
     p.add_argument("--stats-years", default="1994-2022", help="years of the statistics")
-    p.add_argument("--jobs", type=int, default=8, help="years read in parallel")
+    p.add_argument("--jobs", type=int, default=4, help="years read in parallel")
+    p.add_argument("--block", type=int, default=32, help="times read at once per year")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
@@ -123,7 +130,7 @@ def main():
     years = range(a.first_year - 1, a.last_year + 1)  # one year before: 366-day window
     with ProcessPoolExecutor(a.jobs) as pool:
         parts = list(
-            pool.map(_read_year, [(a.era5, y, a.var, a.frequency, grid_idx) for y in years])
+            pool.map(_read_year, [(a.era5, y, a.var, a.frequency, grid_idx, a.block) for y in years])
         )
     days = np.concatenate([d for d, _ in parts])
     t_daily = np.concatenate([t for _, t in parts])
