@@ -30,6 +30,10 @@ srun() {  # srun [options ignored] cmd args...: one process per GPU, all must su
   # Each task runs in its own process group (setsid): on failure (or when the job is killed) the
   # whole group is killed, including the python child of `uv run` and its data-loader workers.
   # (Killing only the `uv run` pid left orphans holding the GPUs, CASSANDRA job 83979.)
+  # The caller may run with `set -e` (ice_era5_cond.sbatch): a task exiting non-zero then made
+  # `wait` abort the job script silently (CASSANDRA job 106344, exit 1, no message). Off here.
+  local -
+  set +e
   while [[ $# -gt 0 && "$1" == -* ]]; do shift; done
   local gpus pids=() logs=() rc=0 i
   read -r -a gpus <<< "$LSF_GPU_LIST"
@@ -83,6 +87,7 @@ srun() {  # srun [options ignored] cmd args...: one process per GPU, all must su
     sleep 5
   done
   trap - TERM INT
+  echo "srun (LSF): all tasks ended, exit codes ${ended[*]:-?}, rc=$rc" >&2
   return $rc
 }
 export -f srun
