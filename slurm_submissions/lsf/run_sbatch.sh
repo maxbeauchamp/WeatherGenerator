@@ -18,6 +18,12 @@ export SLURM_NTASKS=$NT SLURM_CPUS_PER_TASK=$(( CPUS / NT > 0 ? CPUS / NT : 1 ))
 export SLURM_JOB_NAME=${LSB_JOBNAME:-lsf}
 # a rank that times out in NCCL tears down and exits instead of hanging
 export TORCH_NCCL_ASYNC_ERROR_HANDLING=${TORCH_NCCL_ASYNC_ERROR_HANDLING:-1}
+# CASSANDRA (H100 PCIe, no NVLink): NCCL peer-to-peer over PCIe gave random CUDA errors in NCCL
+# (cudaErrorIllegalAddress in the NCCL watchdog; with CUDA_LAUNCH_BLOCKING=1 the failing call is
+# NCCL's own: ncclUnhandledCudaError in all_reduce, job 113438). P2P off: NCCL goes through
+# shared memory. NCCL_P2P_DISABLE=0 to try again; NCCL_DEBUG=WARN logs NCCL failures.
+export NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-1}
+export NCCL_DEBUG=${NCCL_DEBUG:-WARN}
 # No core dumps: a crashed CUDA process that writes its core can stay alive for hours holding
 # its GPU, so the other ranks never see it end (CASSANDRA job 98521, n182).
 ulimit -c 0
@@ -94,5 +100,5 @@ export -f srun
 scontrol() { hostname -s; }   # only used for multi-node MASTER_ADDR
 export -f scontrol
 
-echo "LSF job ${LSB_JOBID:-?} on $(hostname -s): GPUs ${LSF_GPU_LIST} -> ${NT} tasks, ${SLURM_CPUS_PER_TASK} CPUs each"
+echo "LSF job ${LSB_JOBID:-?} on $(hostname -s): GPUs ${LSF_GPU_LIST} -> ${NT} tasks, ${SLURM_CPUS_PER_TASK} CPUs each, NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE}"
 exec bash "$SCRIPT"
