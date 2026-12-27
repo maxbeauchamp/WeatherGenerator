@@ -22,9 +22,9 @@ VARIANT=${VARIANT:-AB}
 case "$VARIANT" in
   AB) TAG=cond; export COND_CFG=forcing_conditioning.yml XP07_LABEL="train_encoder + AdaLN forcing (xp_07)" ;;
   A)  TAG=condA; export COND_CFG=forcing_conditioning_A.yml XP07_LABEL="train_encoder only (xp_07 A)" ;;
-  A40) TAG=condA40; export COND_CFG=forcing_conditioning_A.yml STREAMS_DIR=ice_era5_rad_n40 \
+  A40) TAG=condA40; export COND_CFG=forcing_conditioning_A.yml STREAMS_DIR=${STREAMS_DIR:-ice_era5_rad_n40} \
          XP07_LABEL="train_encoder only, ERA5 north of 40N (xp_08)" ;;
-  A40dd) TAG=condA40dd; export COND_CFG=forcing_conditioning_A_dd.yml STREAMS_DIR=ice_era5_rad_n40_dd \
+  A40dd) TAG=condA40dd; export COND_CFG=forcing_conditioning_A_dd.yml STREAMS_DIR=${STREAMS_DIR:-ice_era5_rad_n40_dd} \
          XP07_LABEL="train_encoder only, ERA5 north of 40N + degree days (xp_09)" ;;
   *) echo "unknown VARIANT=$VARIANT (AB | A | A40 | A40dd)"; exit 1 ;;
 esac
@@ -40,13 +40,13 @@ case "$SITE" in
   jupiter)
     ACCOUNT=${ACCOUNT:-e-ext-2025e01-128}
     export WD=${WD:-/e/scratch/weatherai/shared_work}
-    declare -A TIME=([s1]=12:00:00 [s2]=12:00:00 [post]=03:00:00) ;;
+    declare -A TIME=([s1]=12:00:00 [s2]=12:00:00 [post]=03:00:00 [long]=03:00:00) ;;
   cassandra)
     PROJECT=${PROJECT:-0732}; QUEUE=${QUEUE:-g_long}; NGPUS=${NGPUS:-4}
     export WD=${WD:-${WORK:?WORK not set}/shared_work}
     export WG=${WG:-$(cd "$HERE/.." && pwd -P)}
     # g_long allows 24 h: S1 and S2 get more time than on JUPITER (12 h)
-    declare -A TIME=([s1]=24:00 [s2]=24:00 [post]=03:00) ;;
+    declare -A TIME=([s1]=24:00 [s2]=24:00 [post]=03:00 [long]=03:00) ;;
   *) echo "unknown SITE=$SITE (jupiter | cassandra)"; exit 1 ;;
 esac
 LOGDIR=${LOGDIR:-$WD/logs/ice_era5_$TAG}

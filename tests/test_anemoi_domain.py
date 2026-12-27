@@ -37,3 +37,18 @@ def test_empty_domain_fails():
     lats, lons = _grid()
     with pytest.raises(AssertionError):
         domain_indices({"lat_min": 95.0}, lats, lons)
+
+
+def test_perturb_off_and_on():
+    from weathergen.datasets.domain import apply_perturbation, perturb_indices
+
+    variables = ["10u", "2t", "2d", "tp"]
+    assert perturb_indices(None, variables) == {} and perturb_indices({}, variables) == {}
+    idx = perturb_indices({"2t": 5, "2d": 5.0}, variables)
+    assert idx == {1: 5.0, 2: 5.0}
+    data = np.zeros((3, 4, 6), dtype=np.float32)
+    out = apply_perturbation(data, idx)
+    np.testing.assert_allclose(out[:, 1:3], 5.0)
+    np.testing.assert_allclose(out[:, [0, 3]], 0.0)
+    with pytest.raises(AssertionError):
+        perturb_indices({"t2m": 5}, variables)

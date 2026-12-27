@@ -21,7 +21,7 @@
 #SBATCH --time=12:00:00
 
 set -euo pipefail
-PHASE=${PHASE:?PHASE = s1 | s2 | post}
+PHASE=${PHASE:?PHASE = s1 | s2 | post | long}
 WG=${WG:-/e/project1/weatherai/beauchamp1/WeatherGenerator}
 CFG=../WeatherGenerator-configs/config
 WD=${WD:-/e/scratch/weatherai/shared_work}   # CASSANDRA: set by submit_ice_era5_cond.sh
@@ -52,6 +52,24 @@ run() {  # one task per GPU (Slurm binds one GPU per task -> it is cuda:0 for th
     echo "task $SLURM_PROCID: CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset} LOCAL_RANK=$LOCAL_RANK"
     exec "$@"' _ "$@"
 }
+long_rollouts() {  # 90-day rollouts of $S2_ID, one GPU, one start after the other
+  for start in ${LONG_STARTS:-2023-05-01 2023-09-01}; do   # 90-day rollouts, one GPU, one after the other
+      end=$(date -d "$start + 100 days" +%Y-%m-%d); rid="${INF_ID}_long${LONG_TAG:-}_${start//-/}"
+      rm -rf "${WD:?}/results/$rid"
+      CUDA_VISIBLE_DEVICES=0 LOCAL_RANK=0 RANK=0 WORLD_SIZE=1 MASTER_PORT=$((MASTER_PORT + 1)) \
+        uv run --offline inference --from-run-id "$S2_ID" --mini-epoch "$S2_EPOCHS" --run-id "$rid" \
+        --config "$CFG/inference_ice_era5.yml" \
+        --options test_config.start_date="${start}T00:00" test_config.end_date="${end}T00:00" \
+                  test_config.shuffle=False test_config.samples_per_mini_epoch=1 \
+                  test_config.output.num_samples=1 test_config.forecast.num_steps=90 \
+                  data_loading.num_workers=1 "${STREAMS[@]}" "${NOFSDP[@]}" \
+        && uv run --offline python scripts/plot_seaice.py "$WD"/results/"$rid"/validation_chkpt*_rank0000.zip \
+             --samples 0 --vars aice hi --days 1 15 30 60 90 --animate --anim-format gif --timeseries \
+             --label "$rid" --out-dir "$WD/results/$rid/figs_seaice" \
+        && echo ">> $rid: done" || echo ">> $rid: FAILED"
+  done
+}
+# LONG_TAG: suffix of the rollout run ids (e.g. _t2p5 for a perturbed-forcing run, xp_10)
 plots() {  # plots <inference run id>: maps days 1/4/7, extent series, GIF animations
   uv run --offline python scripts/plot_seaice.py "$WD"/results/"$1"/validation_chkpt*_rank*.zip \
     --samples 0 1 --vars aice hi --days 1 4 7 --animate --anim-format gif --timeseries \
@@ -94,22 +112,11 @@ yaml.safe_dump(c, open(out, "w"), sort_keys=False)
 print("eval config:", out, list(c["run_ids"]))
 PY
     uv run --offline evaluate --config "$EV" || echo ">> eval failed"
-    for start in ${LONG_STARTS:-2023-05-01 2023-09-01}; do   # 90-day rollouts, one GPU, one after the other
-      end=$(date -d "$start + 100 days" +%Y-%m-%d); rid="${INF_ID}_long_${start//-/}"
-      rm -rf "${WD:?}/results/$rid"
-      CUDA_VISIBLE_DEVICES=0 LOCAL_RANK=0 RANK=0 WORLD_SIZE=1 MASTER_PORT=$((MASTER_PORT + 1)) \
-        uv run --offline inference --from-run-id "$S2_ID" --mini-epoch "$S2_EPOCHS" --run-id "$rid" \
-        --config "$CFG/inference_ice_era5.yml" \
-        --options test_config.start_date="${start}T00:00" test_config.end_date="${end}T00:00" \
-                  test_config.shuffle=False test_config.samples_per_mini_epoch=1 \
-                  test_config.output.num_samples=1 test_config.forecast.num_steps=90 \
-                  data_loading.num_workers=1 "${STREAMS[@]}" "${NOFSDP[@]}" \
-        && uv run --offline python scripts/plot_seaice.py "$WD"/results/"$rid"/validation_chkpt*_rank0000.zip \
-             --samples 0 --vars aice hi --days 1 15 30 60 90 --animate --anim-format gif --timeseries \
-             --label "$rid" --out-dir "$WD/results/$rid/figs_seaice" \
-        && echo ">> $rid: done" || echo ">> $rid: FAILED"
-    done
+    long_rollouts
     echo ">> compare with inf_ice_era5_{rad_c2,base_c2,condA}_long_* (xp_06, xp_07)"
+    ;;
+  long)  # 90-day rollouts only (e.g. forcing sensitivity: STREAMS_DIR with `perturb`, LONG_TAG)
+    long_rollouts
     ;;
   *) echo "unknown PHASE=$PHASE"; exit 2 ;;
 esac

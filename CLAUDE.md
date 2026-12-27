@@ -19,6 +19,7 @@ default** (no module created, original code path when off):
 | `xp_07_forcing_conditioning.md` ice + ERA5 + ssrd/strd, stronger forcing path | `forcing_reinjection.train_encoder` + `forcing_reinjection.conditioning` | `model/forcing_injection.py` (`ForcingConditioner`, config), `model/engines.py` (`ForecastingEngine` `aux`), `model/model.py` (`create`, `forward`, `inject_forcing`); `ice_era5_cond.sbatch`, `submit_ice_era5_cond.sh` |
 | `xp_08_throughput.md` training throughput (ERA5 north of 40N, daily ERA5) | anemoi stream `domain` | `datasets/domain.py`, `datasets/data_reader_anemoi.py`; `profile_ice_era5.sbatch` |
 | `xp_09_degree_days.md` ice + ERA5 north of 40N + GenSIM degree-day forcing | stream `DD` (`streams/ice_era5_rad_n40_dd/`), `forcing_conditioning_A_dd.yml` | `scripts/make_degree_days.py`; `submit_ice_era5_cond.sh` `VARIANT=A40 | A40dd` |
+| `xp_10_forcing_sensitivity.md` 90-day rollouts with perturbed ERA5 (2t, 2d + 5 K) | anemoi stream `perturb` (`streams/ice_era5_rad_n40_t2p5/`) | `datasets/domain.py` (`perturb_indices`, `apply_perturbation`), `datasets/data_reader_anemoi.py`; `ice_era5_cond.sbatch` phase `long` |
 | `xp_05_decoder_partition_of_unity.md` | `partition_of_unity`; variant `fmpuro`: `flow_matching.prev_rollout` | `model/partition_of_unity.py`, `model/model.py` (`predict_decoders`; `_fm_rollout_prev`), `datasets/tokenizer_masking.py`, `datasets/stream_data.py` |
 
 **Docs live in `../WeatherGenerator-configs/docs/`:**
@@ -117,6 +118,7 @@ sbatch -J ice_rad_c2long -t 04:00:00 slurm_submissions/ice_era5_rad_c2_long.sbat
 bash slurm_submissions/submit_ice_era5_cond.sh # xp_07: train_encoder + AdaLN forcing, short S1 (8) -> S2 (3) -> post (SMOKE=1 first)
 sbatch slurm_submissions/profile_ice_era5.sbatch    # xp_08: throughput profile (CASSANDRA: bsub line in its header)
 VARIANT=A40dd bash slurm_submissions/submit_ice_era5_cond.sh  # xp_09 (and VARIANT=A40, its control); degree-day zarr first: scripts/make_degree_days.py
+VARIANT=A40 PHASES=long STREAMS_DIR=ice_era5_rad_n40_t2p5 LONG_TAG=_t2p5 S2_ID=ice_era5_condA40_s2dbg bash slurm_submissions/submit_ice_era5_cond.sh  # xp_10
 ```
 
 Always pass `--mini-epoch N` (`_latest` exists only every 250 batches).

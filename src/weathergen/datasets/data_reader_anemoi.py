@@ -26,7 +26,7 @@ from weathergen.datasets.data_reader_base import (
     TIndex,
     check_reader_data,
 )
-from weathergen.datasets.domain import domain_indices
+from weathergen.datasets.domain import apply_perturbation, domain_indices, perturb_indices
 from weathergen.train.utils import Stage
 from weathergen.utils.distributed import is_root
 
@@ -132,6 +132,15 @@ class DataReaderAnemoi(DataReaderTimestep):
             self.latitudes = self.latitudes[self.grid_idx]
             self.longitudes = self.longitudes[self.grid_idx]
 
+        # optional perturbation of raw channels (stream config `perturb: {channel: delta}`, added
+        # before normalisation), for forcing-sensitivity inferences (sea-ice work, xp_10). Off by
+        # default.
+        self.perturb = perturb_indices(stream_info.get("perturb"), list(ds.variables))
+        if self.perturb:
+            _logger.warning(
+                f"{stream_info['name']}: PERTURBED channels {dict(stream_info['perturb'])}"
+            )
+
         # select/filter requested source channels
         if stream_info.get(str(stage) + "_source_channels") is None:
             self.source_idx = self.select_channels(ds, "source")
@@ -233,6 +242,7 @@ class DataReaderAnemoi(DataReaderTimestep):
             data = self.ds[didx_start:didx_end][:, :, self.ens_member].astype(np.float32)
             if self.grid_idx is not None:  # stream `domain`: (time, channel, grid) -> points inside
                 data = data[:, :, self.grid_idx]
+            data = apply_perturbation(data, self.perturb)  # stream `perturb` (raw units)
         except MissingDateError as e:
             _logger.debug(f"Date not present in anemoi dataset: {str(e)}. Skipping.")
             return ReaderData.empty(

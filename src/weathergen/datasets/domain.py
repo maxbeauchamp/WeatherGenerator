@@ -1,4 +1,4 @@
-"""Spatial domain of a stream (stream config `domain`), sea-ice work: keep only a lat/lon box."""
+"""Stream options of the sea-ice work: spatial `domain` (lat/lon box) and channel `perturb`."""
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,3 +23,22 @@ def domain_indices(domain, lats: NDArray, lons: NDArray) -> NDArray[np.int64] | 
     idx = np.flatnonzero(inside)
     assert len(idx) > 0, f"domain {dict(domain)} keeps no grid point"
     return idx
+
+
+def perturb_indices(perturb, variables: list[str]) -> dict[int, float]:
+    """
+    Stream config `perturb: {channel: delta}` -> {index in `variables`: delta}; {} without it.
+    Used for forcing-sensitivity inferences (e.g. 2 m temperature + 5 K).
+    """
+    if not perturb:
+        return {}
+    unknown = [ch for ch in perturb if ch not in variables]
+    assert not unknown, f"perturb: unknown channels {unknown}"
+    return {variables.index(ch): float(d) for ch, d in perturb.items()}
+
+
+def apply_perturbation(data: NDArray, perturb: dict[int, float]) -> NDArray:
+    """data (time, channel, grid) in raw units: adds delta to each perturbed channel, in place."""
+    for c, delta in perturb.items():
+        data[:, c, :] += delta
+    return data
