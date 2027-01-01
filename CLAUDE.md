@@ -20,6 +20,7 @@ default** (no module created, original code path when off):
 | `xp_08_throughput.md` training throughput (ERA5 north of 40N, daily ERA5) | anemoi stream `domain` | `datasets/domain.py`, `datasets/data_reader_anemoi.py`; `profile_ice_era5.sbatch` |
 | `xp_09_degree_days.md` ice + ERA5 north of 40N + GenSIM degree-day forcing | stream `DD` (`streams/ice_era5_rad_n40_dd/`), `forcing_conditioning_A_dd.yml` | `scripts/make_degree_days.py`; `submit_ice_era5_cond.sh` `VARIANT=A40 | A40dd` |
 | `xp_10_forcing_sensitivity.md` 90-day rollouts with perturbed ERA5 (2t, 2d + 5 K) | anemoi stream `perturb` (`streams/ice_era5_rad_n40_t2p5/`) | `datasets/domain.py` (`perturb_indices`, `apply_perturbation`), `datasets/data_reader_anemoi.py`; `ice_era5_cond.sbatch` phase `long` |
+| `xp_11_data_space_rollout.md` data-space rollout (predictions fed back as the next input), one-step training | `data_rollout` | `model/data_rollout.py`, `model/model.py` (`forward`, `encode_rollout_input`), sampler (`_rollout_stream_inputs`, `_build_rollout_samples`, `_tokenize_source_full`), `datasets/batch.py`, `datasets/stream_data.py`; `submit_ice_era5_cond.sh` `VARIANT=OS` |
 | `xp_05_decoder_partition_of_unity.md` | `partition_of_unity`; variant `fmpuro`: `flow_matching.prev_rollout` | `model/partition_of_unity.py`, `model/model.py` (`predict_decoders`; `_fm_rollout_prev`), `datasets/tokenizer_masking.py`, `datasets/stream_data.py` |
 
 **Docs live in `../WeatherGenerator-configs/docs/`:**
@@ -72,7 +73,7 @@ work, before committing.** Do not leave a feature, config or run undocumented.
   pu-check`): zero-init feature vs original on the same dates, compared with
   `scripts/compare_inference_zips.py`. For `pu-check`: off == original, on = report the change at start.
 - Every feature has unit tests in `tests/test_<feature>.py`. Run them after any change:
-  `uv run --offline pytest -q tests/test_forcing_reinjection.py tests/test_flow_matching.py tests/test_partition_of_unity.py tests/test_seam_diagnostic.py`
+  `uv run --offline pytest -q tests/test_forcing_reinjection.py tests/test_flow_matching.py tests/test_partition_of_unity.py tests/test_seam_diagnostic.py tests/test_data_rollout.py`
 - Defaults in `config/default_config.yml` stay disabled.
 - Keep diffs to upstream files small and localised (this branch must stay mergeable).
 
@@ -119,6 +120,7 @@ bash slurm_submissions/submit_ice_era5_cond.sh # xp_07: train_encoder + AdaLN fo
 sbatch slurm_submissions/profile_ice_era5.sbatch    # xp_08: throughput profile (CASSANDRA: bsub line in its header)
 VARIANT=A40dd bash slurm_submissions/submit_ice_era5_cond.sh  # xp_09 (and VARIANT=A40, its control); degree-day zarr first: scripts/make_degree_days.py
 VARIANT=A40 PHASES=long STREAMS_DIR=ice_era5_rad_n40_t2p5 LONG_TAG=_t2p5 S2_ID=ice_era5_condA40_s2dbg bash slurm_submissions/submit_ice_era5_cond.sh  # xp_10
+VARIANT=OS SMOKE=1 bash slurm_submissions/submit_ice_era5_cond.sh  # xp_11: one-step training + data-space rollout (then without SMOKE)
 ```
 
 Always pass `--mini-epoch N` (`_latest` exists only every 250 batches).

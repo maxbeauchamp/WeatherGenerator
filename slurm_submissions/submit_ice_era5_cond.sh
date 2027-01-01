@@ -16,7 +16,9 @@
 # one has finished.
 set -uo pipefail
 # VARIANT=AB (default: train_encoder + AdaLN conditioning) | A (train_encoder only, forcing_conditioning_A.yml)
-#   | A40 (A, ERA5 north of 40N, xp_08) | A40dd (A40 + degree-day stream DD, xp_09):
+#   | A40 (A, ERA5 north of 40N, xp_08) | A40dd (A40 + degree-day stream DD, xp_09)
+#   | OS (xp_11: A40dd inputs, ONE-STEP training S1 only, inferences with the data-space rollout,
+#     INF_EXTRA_CFG=data_rollout.yml; INF_EXTRA_CFG="" PHASES=long LONG_TAG=_latent: latent rollout):
 # run ids ice_era5_<tag>_s1/_s2, inf_ice_era5_<tag> (tag cond, condA, condA40, condA40dd); logs in logs/ice_era5_<tag>
 VARIANT=${VARIANT:-AB}
 case "$VARIANT" in
@@ -26,7 +28,12 @@ case "$VARIANT" in
          XP07_LABEL="train_encoder only, ERA5 north of 40N (xp_08)" ;;
   A40dd) TAG=condA40dd; export COND_CFG=forcing_conditioning_A_dd.yml STREAMS_DIR=${STREAMS_DIR:-ice_era5_rad_n40_dd} \
          XP07_LABEL="train_encoder only, ERA5 north of 40N + degree days (xp_09)" ;;
-  *) echo "unknown VARIANT=$VARIANT (AB | A | A40 | A40dd)"; exit 1 ;;
+  OS) TAG=os1; export COND_CFG=forcing_conditioning_A_dd.yml STREAMS_DIR=${STREAMS_DIR:-ice_era5_rad_n40_dd} \
+         TRAIN_S1_CFG=train_ice_era5_onestep.yml INF_EXTRA_CFG=${INF_EXTRA_CFG-data_rollout.yml} \
+         XP07_LABEL="one-step training, data-space rollout (xp_11)"
+      export S1_EPOCHS=${S1_EPOCHS:-11}; PHASES=${PHASES:-"s1 post"}
+      export S2_ID=${S2_ID:-ice_era5_${TAG}_s1} S2_EPOCHS=${S2_EPOCHS:-$S1_EPOCHS} ;;
+  *) echo "unknown VARIANT=$VARIANT (AB | A | A40 | A40dd | OS)"; exit 1 ;;
 esac
 export S1_ID=${S1_ID:-ice_era5_${TAG}_s1} S2_ID=${S2_ID:-ice_era5_${TAG}_s2} INF_ID=${INF_ID:-inf_ice_era5_${TAG}}
 HERE=$(cd "$(dirname "$0")" && pwd -P)   # physical path: ../WeatherGenerator-configs must be the real sibling
@@ -77,7 +84,12 @@ if [[ "${SMOKE:-0}" == "1" ]]; then
   T=00:45:00; [[ "$SITE" == cassandra ]] && T=00:30:00
   j1=$(sb s1 $T)
   [[ -z "$j1" ]] && { echo "sbatch failed for the S1 smoke"; exit 1; }
-  j2=$(sb s2 $T "$j1")
+  if [[ "$VARIANT" == OS ]]; then   # one-step: S1 smoke, then a short data-space rollout
+    export S2_ID=$S1_ID S2_EPOCHS=1 LONG_STEPS=10 LONG_STARTS=2023-05-01 LONG_TAG=_smoke
+    j2=$(sb long $T "$j1")
+  else
+    j2=$(sb s2 $T "$j1")
+  fi
   echo "smoke: S1 job $j1, S2 job ${j2:-<not submitted: submit after $j1 with PHASES=s2 and the same SMOKE variables>}"
   echo "site $SITE, variant $VARIANT ($COND_CFG), runs $S1_ID $S2_ID $INF_ID, logs $LOGDIR"
   echo "check: grep -E 'Forcing (re-injection|conditioning)|Forcing conditioning code|LossPhysical|s/sec|out of memory' $LOGDIR/ice_${TAG}_s*_*.out"

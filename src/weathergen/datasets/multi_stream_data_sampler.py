@@ -33,6 +33,7 @@ from weathergen.datasets.tokenizer_masking import TokenizerMasking
 from weathergen.datasets.utils import (
     get_tokens_lens,
 )
+from weathergen.model import data_rollout as drl
 from weathergen.model.flow_matching import get_flow_matching_config
 from weathergen.model.forcing_injection import get_forcing_reinjection_config
 from weathergen.model.partition_of_unity import (
@@ -161,6 +162,15 @@ class MultiStreamDataSampler(torch.utils.data.IterableDataset):
         assert not unknown, f"forcing_reinjection.streams not in the streams config: {unknown}"
         if self.reinject_streams and is_root():
             logger.info(f"Forcing re-injection at every forecast step for: {self.reinject_streams}")
+
+        # data-space rollout (xp_11): per-step inputs with the predictions of these streams fed back
+        self.rollout_cfg = drl.get_data_rollout_config(cf)
+        self.rollout_streams = self.rollout_cfg["streams"] if self.rollout_cfg["enabled"] else []
+        for name in self.rollout_streams:
+            assert name in self.streams_datasets, f"data_rollout.streams: unknown stream {name}"
+            drl.check_channels(self.streams_datasets[name].info)
+        if self.rollout_streams and is_root():
+            logger.info(f"Data-space rollout: predictions fed back for {self.rollout_streams}")
 
         # flow matching: the source samples of these streams also get x_k and x_{k-1}
         self.fm_cfg = get_flow_matching_config(cf)
@@ -725,24 +735,9 @@ Set repeat_data_in_mini_epoch to True if this is undesired."
             # load and tokenize each forcing stream once, shared by all source samples
             tokenized = {}
             for name in self.reinject_streams:
-                stream_info = self.streams_datasets[name].info
-                stream_ds = self.streams_datasets[name].readers
-                rdata = collect_datasources(stream_ds, widx, "source", self.rng)
-                if rdata.is_empty():
-                    rdata = spoof(
-                        self.healpix_level,
-                        time_win.start,
-                        stream_ds[0].get_geoinfo_size(),
-                        len(stream_ds[0].mean[stream_ds[0].source_idx]),
-                    )
-                    rdata.is_spoof = True
-                tokens = self.tokenizer.get_tokens_windows(stream_info, [rdata], True)[0]
-                if tokens[0] is None and tokens[1] is None:
-                    continue
-                cells, lens = self.tokenizer.get_source(
-                    stream_info, rdata, tokens, (time_win.start, time_win.end), full_mask
-                )
-                tokenized[name] = (cells, lens, rdata.is_spoof)
+                tok = self._tokenize_source_full(name, widx, time_win, full_mask)
+                if tok is not None:
+                    tokenized[name] = tok
 
             bs = BatchSamples(stream_names, num_source_samples, 1, [0])
             for sample in bs.samples:
@@ -757,6 +752,105 @@ Set repeat_data_in_mini_epoch to True if this is undesired."
             forcing[step] = bs
 
         return forcing
+
+    def _tokenize_source_full(self, name, widx, time_win, full_mask):
+        """Source tokens of stream `name` at window widx, all cells: (cells, lens, is_spoof)."""
+        stream_info = self.streams_datasets[name].info
+        stream_ds = self.streams_datasets[name].readers
+        rdata = collect_datasources(stream_ds, widx, "source", self.rng)
+        if rdata.is_empty():
+            rdata = spoof(
+                self.healpix_level,
+                time_win.start,
+                stream_ds[0].get_geoinfo_size(),
+                len(stream_ds[0].mean[stream_ds[0].source_idx]),
+            )
+            rdata.is_spoof = True
+        tokens = self.tokenizer.get_tokens_windows(stream_info, [rdata], True)[0]
+        if tokens[0] is None and tokens[1] is None:
+            return None
+        cells, lens = self.tokenizer.get_source(
+            stream_info, rdata, tokens, (time_win.start, time_win.end), full_mask
+        )
+        return (cells, lens, rdata.is_spoof)
+
+    def _rollout_stream_inputs(self, stream_info, base_idx, output_data, output_tokens, masks):
+        """
+        Data-space rollout (model/data_rollout.py): for each output step j but the last, the
+        source tokens of the stream at the window of step j with ZEROED values, and for each
+        source sample (target mask in `masks`) the row of each token point in the step-j
+        prediction. Returns {j: (cells, lens, nan_mask, [perm per source sample])}.
+        """
+        full_mask = torch.ones(self.num_healpix_cells, dtype=torch.bool)
+        parts = {}
+        for j in range(len(output_data) - 1):
+            rdata = output_data[j]
+            if rdata.is_empty() or getattr(rdata, "is_spoof", False):
+                continue
+            tok_pad = self.tokenizer.get_tokens_windows(stream_info, [rdata], True)[0]
+            if tok_pad[0] is None and tok_pad[1] is None:
+                continue
+            widx = base_idx + (self.time_step * (self.output_offset + j)) // self.step_timedelta
+            tw = self.time_window_handler.window(widx)
+            cells, lens = self.tokenizer.get_source(
+                stream_info, rdata, tok_pad, (tw.start, tw.end), full_mask
+            )
+            cells = torch.stack(list(cells))
+            cells, nan_mask = drl.zero_values(cells, rdata.data.shape[-1])
+            src_idx = drl.source_point_index(tok_pad[0])
+            assert src_idx.shape == cells.shape[:2], "data_rollout: source token layout mismatch"
+            perms = []
+            for mask in masks:
+                token_mask, _ = self.tokenizer.cell_to_token_mask(*output_tokens[j], mask)
+                tgt = drl.target_point_order(*output_tokens[j], token_mask)
+                perms.append(drl.rollout_perm(src_idx, tgt, drl.num_points(rdata)))
+            parts[j] = (cells, lens, nan_mask, perms)
+        return parts
+
+    def _build_rollout_samples(self, base_idx, num_forecast_steps, num_source_samples, parts):
+        """
+        Data-space rollout: for every output step k after the first, a BatchSamples with the
+        network input of step k at the window of step k-1: the data-rollout streams zeroed (the
+        model writes its step-(k-1) prediction into them) and the other input streams as read.
+        Keys: output step indices (ModelBatch.output_idxs). Steps with a missing part are left
+        out (the model then continues in the latent space for that step).
+        """
+        stream_names = list(self.streams_datasets.keys())
+        num_output_steps = self._get_output_length(num_forecast_steps)
+        full_mask = torch.ones(self.num_healpix_cells, dtype=torch.bool)
+        inputs = [
+            n
+            for n in stream_names
+            if n not in self.rollout_streams and self.streams_datasets[n].info.get("source", True)
+        ]
+        rollout = {}
+        for j in range(num_output_steps - self.output_offset - 1):
+            if any(j not in parts.get(n, {}) for n in self.rollout_streams):
+                continue
+            widx = base_idx + (self.time_step * (self.output_offset + j)) // self.step_timedelta
+            time_win = self.time_window_handler.window(widx)
+            tokenized = {}
+            for name in inputs:
+                tok = self._tokenize_source_full(name, widx, time_win, full_mask)
+                if tok is not None:
+                    tokenized[name] = tok
+
+            bs = BatchSamples(stream_names, num_source_samples, 1, [0])
+            for sidx, sample in enumerate(bs.samples):
+                for name in stream_names:
+                    sdata = StreamData(widx, 1, 1, self.num_healpix_cells)
+                    if name in self.rollout_streams:
+                        cells, lens, nan_mask, perms = parts[name][j]
+                        sdata.add_source(TRAIN, 0, None, lens, list(cells.unbind(0)), False)
+                        sdata.rollout_perm = perms[sidx]
+                        sdata.rollout_nan = nan_mask
+                    elif name in tokenized:
+                        cells, lens, is_spoof = tokenized[name]
+                        sdata.add_source(TRAIN, 0, None, lens, cells, is_spoof)
+                    sample.add_stream_data(name, sdata)
+            bs.tokens_lens = get_tokens_lens(stream_names, bs, 1)
+            rollout[self.output_offset + j + 1] = bs
+        return rollout
 
     def _get_source_target_masks(self, training_mode):
         """
@@ -830,6 +924,7 @@ Set repeat_data_in_mini_epoch to True if this is undesired."
             num_output_steps,
         )
 
+        rollout_parts = {}
         # for all streams
         for stream_name, stream_data in self.streams_datasets.items():
             stream_info, stream_ds = stream_data.info, stream_data.readers
@@ -880,6 +975,16 @@ Set repeat_data_in_mini_epoch to True if this is undesired."
 
                 batch.add_source_stream(sidx, tidx, stream_name, sdata, source_masks.metadata[sidx])
 
+            # data-space rollout: zeroed per-step inputs of the fed-back streams
+            if stream_name in self.rollout_streams and num_forecast_steps > 1:
+                masks = [
+                    target_masks.masks[source_to_target[s].item()]
+                    for s in range(len(source_masks.masks))
+                ]
+                rollout_parts[stream_name] = self._rollout_stream_inputs(
+                    stream_info, idx, output_data, output_tokens, masks
+                )
+
             # for t_idx, mask in enumerate(source_masks):
             for tidx, target_mask in enumerate(target_masks.masks):
                 # depending on the mode, the the streamdata obj to have the target mask applied to
@@ -915,6 +1020,12 @@ Set repeat_data_in_mini_epoch to True if this is undesired."
         if self.reinject_streams and num_forecast_steps > 0:
             batch.source_samples.forcing_samples = self._build_forcing_samples(
                 idx, num_forecast_steps, len(batch.source_samples)
+            )
+
+        # data-space rollout (only the source samples, the network input)
+        if self.rollout_streams and num_forecast_steps > 1:
+            batch.source_samples.rollout_samples = self._build_rollout_samples(
+                idx, num_forecast_steps, len(batch.source_samples), rollout_parts
             )
 
         return batch

@@ -24,6 +24,7 @@ from weathergen.common.config import Config
 
 from weathergen.datasets.batch import ModelBatch
 from weathergen.datasets.utils import healpix_verts_rots, r3tos2
+from weathergen.model import data_rollout as drl
 from weathergen.model import flow_matching as fmatch
 from weathergen.model.encoder import EncoderModule
 from weathergen.model.engines import (
@@ -343,6 +344,8 @@ class Model(torch.nn.Module):
         self.forcing_injection: ForcingInjection | None = None
         self.forcing_conditioner: ForcingConditioner | None = None
         self.forcing_reinjection = get_forcing_reinjection_config(cf)
+        # data-space rollout (xp_11): predictions fed back as the next input (off by default)
+        self.data_rollout = drl.get_data_rollout_config(cf)
         # flow-matching decoders (None = disabled, default behaviour); sampling only at inference
         self.fm_cfg = get_flow_matching_config(cf)
         self.fm_conditioners: nn.ModuleDict | None = None
@@ -795,8 +798,15 @@ class Model(torch.nn.Module):
         forcing = get_forcing() if (self.forcing_injection is not None and get_forcing) else None
         # flow matching: per-stream sampling state (previous member states, noise) across steps
         fm_state = {}
+        # data-space rollout (xp_11): network input of each step, the predictions are written in
+        get_rollout = getattr(batch, "get_rollout_samples", None)
+        rollout = get_rollout() if (self.data_rollout["enabled"] and get_rollout) else None
         # roll-out in latent space, iterate and generate output over requested output steps
         for step in batch.get_output_idxs():
+            # data-space rollout: restart from the encoded step-(k-1) prediction (+ true forcing)
+            if rollout and step in rollout:
+                enc = self.encode_rollout_input(model_params, rollout[step], output, step - 1)
+                tokens = tokens if enc is None else enc
             # forcing re-injection: add the encoded forcing valid at this step
             # (+ per-token code for the adaptive norms of the forecast engine, xp_07)
             aux = None
@@ -820,6 +830,32 @@ class Model(torch.nn.Module):
             output = self.predict_latent(model_params, step, tokens, batch, output)
 
         return output
+
+    def encode_rollout_input(self, model_params, rollout_batch, output, prev_step: int):
+        """
+        Data-space rollout (model/data_rollout.py): write the step-`prev_step` prediction of the
+        fed-back streams into the (zeroed) source tokens of rollout_batch and encode it, with the
+        other input streams of that batch (true data, e.g. the forcing). Returns the latent tokens
+        (batch, tokens, dim), or None when a prediction is missing (the caller keeps the latent).
+        """
+        cfg = self.data_rollout
+        for name in cfg["streams"]:
+            preds = (
+                output.physical[prev_step].get(name) if prev_step < len(output.physical) else None
+            )
+            if preds is None:
+                return None
+            for b, sample in enumerate(rollout_batch.samples):
+                sd = sample.streams_data[name]
+                pred = drl.select_member(preds[b], cfg["member"])
+                if cfg["detach"]:
+                    pred = pred.detach()
+                sd.source_tokens_cells[0] = drl.write_predictions(
+                    sd.source_tokens_cells[0], pred, sd.rollout_perm, sd.rollout_nan, sd.mask_value
+                )
+        tokens, _ = self.encoder(model_params, rollout_batch)
+        shape = (len(rollout_batch), rollout_batch.get_num_source_steps(), *tokens.shape[1:])
+        return tokens.reshape(shape).sum(axis=1)
 
     def inject_forcing(self, model_params, tokens, forcing_batch, batch_size: int) -> torch.Tensor:
         """

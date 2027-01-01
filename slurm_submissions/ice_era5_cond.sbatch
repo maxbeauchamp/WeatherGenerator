@@ -31,6 +31,10 @@ STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/${STR
 # COND_CFG: forcing_conditioning.yml (A + B, default) | forcing_conditioning_A.yml (A only)
 COND=("$CFG/${COND_CFG:-forcing_conditioning.yml}")   # DDP static graph (also kept in the run config)
 NOFSDP=(with_fsdp=False)   # inference of the DDP-trained model
+# TRAIN_S1_CFG: train config of S1 (default train_ice_era5_scratch.yml; one-step: train_ice_era5_onestep.yml)
+# INF_EXTRA_CFG: extra inference config, e.g. data_rollout.yml (xp_11: feed the predictions back)
+INF_CFG=("$CFG/inference_ice_era5.yml")
+[[ -n "${INF_EXTRA_CFG:-}" ]] && INF_CFG+=("$CFG/$INF_EXTRA_CFG")
 S1_ID=${S1_ID:-ice_era5_cond_s1};  S1_EPOCHS=${S1_EPOCHS:-8}    # short recipe
 S2_ID=${S2_ID:-ice_era5_cond_s2};  S2_EPOCHS=${S2_EPOCHS:-3}    # short recipe
 INF_ID=${INF_ID:-inf_ice_era5_cond}
@@ -58,10 +62,10 @@ long_rollouts() {  # 90-day rollouts of $S2_ID, one GPU, one start after the oth
       rm -rf "${WD:?}/results/$rid"
       CUDA_VISIBLE_DEVICES=0 LOCAL_RANK=0 RANK=0 WORLD_SIZE=1 MASTER_PORT=$((MASTER_PORT + 1)) \
         uv run --offline inference --from-run-id "$S2_ID" --mini-epoch "$S2_EPOCHS" --run-id "$rid" \
-        --config "$CFG/inference_ice_era5.yml" \
+        --config "${INF_CFG[@]}" \
         --options test_config.start_date="${start}T00:00" test_config.end_date="${end}T00:00" \
                   test_config.shuffle=False test_config.samples_per_mini_epoch=1 \
-                  test_config.output.num_samples=1 test_config.forecast.num_steps=90 \
+                  test_config.output.num_samples=1 test_config.forecast.num_steps="${LONG_STEPS:-90}" \
                   data_loading.num_workers=1 "${STREAMS[@]}" "${NOFSDP[@]}" \
         && uv run --offline python scripts/plot_seaice.py "$WD"/results/"$rid"/validation_chkpt*_rank0000.zip \
              --samples 0 --vars aice hi --days 1 15 30 60 90 --animate --anim-format gif --timeseries \
@@ -79,7 +83,7 @@ echo "phase=$PHASE node=$SLURM_JOB_NODELIST tasks=$SLURM_NTASKS commit=$(git rev
 
 case "$PHASE" in
   s1)  # from scratch, 2-day rollouts, streams with ssrd / strd, A + B
-    run uv run --offline train --run-id "$S1_ID" --config "$CFG/train_ice_era5_scratch.yml" "${COND[@]}" \
+    run uv run --offline train --run-id "$S1_ID" --config "$CFG/${TRAIN_S1_CFG:-train_ice_era5_scratch.yml}" "${COND[@]}" \
       --options training_config.num_mini_epochs="$S1_EPOCHS" "${STREAMS[@]}" ${SMOKE_OPTS[@]+"${SMOKE_OPTS[@]}"}
     ;;
   s2)  # 7-day rollouts, from S1 chkpt S1_EPOCHS (the final S1 checkpoint)
@@ -90,7 +94,7 @@ case "$PHASE" in
   post)  # inference (32 dates) + FastEval vs rad c2 and base c2 + 90-day rollouts, in one job
     rm -rf "${WD:?}/results/$INF_ID"
     run uv run --offline inference --from-run-id "$S2_ID" --mini-epoch "$S2_EPOCHS" --run-id "$INF_ID" \
-      --config "$CFG/inference_ice_era5.yml" --options "${SAME_DATES[@]}" "${STREAMS[@]}" "${NOFSDP[@]}"
+      --config "${INF_CFG[@]}" --options "${SAME_DATES[@]}" "${STREAMS[@]}" "${NOFSDP[@]}"
     plots "$INF_ID"
     mkdir -p config/evaluate
     EV="config/evaluate/eval_${INF_ID}_vs_rad_base.yml"

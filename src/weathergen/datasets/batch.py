@@ -170,6 +170,9 @@ class BatchSamples:
     # optional, forcing re-injection: keys = forecast step, values = BatchSamples holding only the
     # forcing streams at the valid time of that step (see weathergen.model.forcing_injection)
     forcing_samples: dict | None
+    # optional, data-space rollout (model/data_rollout.py): keys = forecast step, values =
+    # BatchSamples with the network input of that step (fed-back streams zeroed)
+    rollout_samples: dict | None
 
     def __init__(
         self, stream_names: list[str], num_samples: int, output_steps, output_idxs
@@ -180,6 +183,7 @@ class BatchSamples:
         self.output_idxs = output_idxs
         self.device = None
         self.forcing_samples = None
+        self.rollout_samples = None
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -195,6 +199,9 @@ class BatchSamples:
         if self.get_forcing_samples():
             for fs in self.forcing_samples.values():
                 fs.to_device(device)
+        if self.get_rollout_samples():
+            for rs in self.rollout_samples.values():
+                rs.to_device(device)
 
         self.device = device
 
@@ -216,6 +223,9 @@ class BatchSamples:
             if bs.get_forcing_samples():
                 fs = bs.forcing_samples
                 bs.forcing_samples = {k: v.get_subset(subset) for k, v in fs.items()}
+            if bs.get_rollout_samples():
+                rs = bs.rollout_samples
+                bs.rollout_samples = {k: v.get_subset(subset) for k, v in rs.items()}
             return bs
 
     def get_forcing_samples(self) -> dict | None:
@@ -223,6 +233,12 @@ class BatchSamples:
         Forcing samples per forecast step (forcing re-injection), or None
         """
         return getattr(self, "forcing_samples", None)
+
+    def get_rollout_samples(self) -> dict | None:
+        """
+        Network inputs per forecast step for the data-space rollout, or None
+        """
+        return getattr(self, "rollout_samples", None)
 
     def get_num_source_steps(self) -> int:
         """
@@ -292,6 +308,9 @@ class BatchSamples:
         if self.get_forcing_samples():
             for fs in self.forcing_samples.values():
                 fs.pin_memory()
+        if self.get_rollout_samples():
+            for rs in self.rollout_samples.values():
+                rs.pin_memory()
 
         return self
 

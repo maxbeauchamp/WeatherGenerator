@@ -68,6 +68,14 @@ forcing_reinjection:
   conditioning:          # xp_07: forcing code modulating every forecast block (AdaLN)
     enabled: False
     dim: 64
+# Data-space rollout (xp_11, src/weathergen/model/data_rollout.py): at every forecast step after
+# the first, the prediction of the listed streams is fed back as the next network input (with the
+# true inputs of the other streams), instead of rolling out in the latent space. Disabled by default.
+data_rollout:
+  enabled: False
+  streams: []            # e.g. [CICE]; source channels == target channels
+  detach: True           # no gradient through the fed-back prediction
+  member: 0              # ensemble member fed back (-1: ensemble mean)
 # Flow-matching decoders: the decoder of the listed streams becomes a conditional denoiser in
 # physical space (rectified flow, x-prediction, conditioned on the latent and on the previous
 # state), see src/weathergen/model/flow_matching.py. Disabled by default (deterministic decoders).

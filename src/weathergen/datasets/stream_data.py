@@ -32,6 +32,8 @@ def _pin_tensor(tensor: torch.Tensor) -> torch.Tensor:
 
 # partition of unity fields of StreamData (one entry per output step, None when unused)
 _PU_FIELDS = ("pu_xyz", "target_coords_pu_lens", "pu_point", "pu_cell", "pu_weight")
+# data-space rollout (model/data_rollout.py), set on the rollout samples only
+_ROLLOUT_FIELDS = ("rollout_perm", "rollout_nan")
 
 
 def _pin_tensor_list(tensor_list: list) -> list:
@@ -153,6 +155,11 @@ class StreamData:
         # partition of unity tensors (None entries are kept as is)
         for name in _PU_FIELDS:
             setattr(self, name, _pin_tensor_list(getattr(self, name, [])))
+        # data-space rollout (optional): row of each source point in the fed-back prediction
+        for name in _ROLLOUT_FIELDS:
+            t = getattr(self, name, None)
+            if isinstance(t, torch.Tensor):
+                setattr(self, name, t.pin_memory())
 
         return self
 
@@ -192,6 +199,10 @@ class StreamData:
         self.fm_prev = _mv(getattr(self, "fm_prev", []))
         for name in _PU_FIELDS:
             setattr(self, name, _mv(getattr(self, name, [])))
+        for name in _ROLLOUT_FIELDS:
+            t = getattr(self, name, None)
+            if isinstance(t, torch.Tensor):
+                setattr(self, name, t.to(dv, non_blocking=True))
 
         return self
 
