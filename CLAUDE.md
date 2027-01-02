@@ -121,6 +121,7 @@ sbatch slurm_submissions/profile_ice_era5.sbatch    # xp_08: throughput profile 
 VARIANT=A40dd bash slurm_submissions/submit_ice_era5_cond.sh  # xp_09 (and VARIANT=A40, its control); degree-day zarr first: scripts/make_degree_days.py
 VARIANT=A40 PHASES=long STREAMS_DIR=ice_era5_rad_n40_t2p5 LONG_TAG=_t2p5 S2_ID=ice_era5_condA40_s2dbg bash slurm_submissions/submit_ice_era5_cond.sh  # xp_10
 VARIANT=OS SMOKE=1 bash slurm_submissions/submit_ice_era5_cond.sh  # xp_11: one-step training + data-space rollout (then without SMOKE)
+VARIANT=OSK SMOKE=1 bash slurm_submissions/submit_ice_era5_cond.sh  # xp_12: K-step data-rollout fine-tuning of the one-step model (then without SMOKE)
 ```
 
 Always pass `--mini-epoch N` (`_latest` exists only every 250 batches).

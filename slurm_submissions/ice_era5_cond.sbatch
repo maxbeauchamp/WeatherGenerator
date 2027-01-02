@@ -32,6 +32,7 @@ STREAMS=(streams_directory="$WG/../WeatherGenerator-configs/config/streams/${STR
 COND=("$CFG/${COND_CFG:-forcing_conditioning.yml}")   # DDP static graph (also kept in the run config)
 NOFSDP=(with_fsdp=False)   # inference of the DDP-trained model
 # TRAIN_S1_CFG: train config of S1 (default train_ice_era5_scratch.yml; one-step: train_ice_era5_onestep.yml)
+# TRAIN_S2_CFG: train config of S2 (default train_ice_era5_long.yml; xp_12: train_ice_era5_drollout.yml)
 # INF_EXTRA_CFG: extra inference config, e.g. data_rollout.yml (xp_11: feed the predictions back)
 INF_CFG=("$CFG/inference_ice_era5.yml")
 [[ -n "${INF_EXTRA_CFG:-}" ]] && INF_CFG+=("$CFG/$INF_EXTRA_CFG")
@@ -88,7 +89,7 @@ case "$PHASE" in
     ;;
   s2)  # 7-day rollouts, from S1 chkpt S1_EPOCHS (the final S1 checkpoint)
     run uv run --offline train_continue --from-run-id "$S1_ID" --mini-epoch "$S1_EPOCHS" --run-id "$S2_ID" \
-      --config "$CFG/train_ice_era5_long.yml" "${COND[@]}" \
+      --config "$CFG/${TRAIN_S2_CFG:-train_ice_era5_long.yml}" "${COND[@]}" \
       --options training_config.num_mini_epochs="$S2_EPOCHS" "${STREAMS[@]}" ${SMOKE_OPTS[@]+"${SMOKE_OPTS[@]}"}
     ;;
   post)  # inference (32 dates) + FastEval vs rad c2 and base c2 + 90-day rollouts, in one job

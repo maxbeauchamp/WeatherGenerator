@@ -18,7 +18,9 @@ set -uo pipefail
 # VARIANT=AB (default: train_encoder + AdaLN conditioning) | A (train_encoder only, forcing_conditioning_A.yml)
 #   | A40 (A, ERA5 north of 40N, xp_08) | A40dd (A40 + degree-day stream DD, xp_09)
 #   | OS (xp_11: A40dd inputs, ONE-STEP training S1 only, inferences with the data-space rollout,
-#     INF_EXTRA_CFG=data_rollout.yml; INF_EXTRA_CFG="" PHASES=long LONG_TAG=_latent: latent rollout):
+#     INF_EXTRA_CFG=data_rollout.yml; INF_EXTRA_CFG="" PHASES=long LONG_TAG=_latent: latent rollout)
+#   | OSK (xp_12: S2 only = fine-tuning of ice_era5_os1_s1 chkpt 11 with the data-space rollout in
+#     training, train_ice_era5_drollout.yml, then post with the data-space rollout):
 # run ids ice_era5_<tag>_s1/_s2, inf_ice_era5_<tag> (tag cond, condA, condA40, condA40dd); logs in logs/ice_era5_<tag>
 VARIANT=${VARIANT:-AB}
 case "$VARIANT" in
@@ -33,7 +35,12 @@ case "$VARIANT" in
          XP07_LABEL="one-step training, data-space rollout (xp_11)"
       export S1_EPOCHS=${S1_EPOCHS:-11}; PHASES=${PHASES:-"s1 post"}
       export S2_ID=${S2_ID:-ice_era5_${TAG}_s1} S2_EPOCHS=${S2_EPOCHS:-$S1_EPOCHS} ;;
-  *) echo "unknown VARIANT=$VARIANT (AB | A | A40 | A40dd | OS)"; exit 1 ;;
+  OSK) TAG=os1k; export COND_CFG=forcing_conditioning_A_dd.yml STREAMS_DIR=${STREAMS_DIR:-ice_era5_rad_n40_dd} \
+         TRAIN_S2_CFG=train_ice_era5_drollout.yml INF_EXTRA_CFG=${INF_EXTRA_CFG-data_rollout.yml} \
+         XP07_LABEL="one-step + K-step data-rollout fine-tuning (xp_12)"
+      # S2 = fine-tuning of the one-step model (xp_11a) with the data-space rollout in training
+      export S1_ID=${S1_ID:-ice_era5_os1_s1} S1_EPOCHS=${S1_EPOCHS:-11}; PHASES=${PHASES:-"s2 post"} ;;
+  *) echo "unknown VARIANT=$VARIANT (AB | A | A40 | A40dd | OS | OSK)"; exit 1 ;;
 esac
 export S1_ID=${S1_ID:-ice_era5_${TAG}_s1} S2_ID=${S2_ID:-ice_era5_${TAG}_s2} INF_ID=${INF_ID:-inf_ice_era5_${TAG}}
 HERE=$(cd "$(dirname "$0")" && pwd -P)   # physical path: ../WeatherGenerator-configs must be the real sibling
@@ -82,6 +89,15 @@ if [[ "${SMOKE:-0}" == "1" ]]; then
   export SMOKE=1 S1_ID=ice_era5_${TAG}_smoke S1_EPOCHS=1 S2_ID=ice_era5_${TAG}_smoke_s2 S2_EPOCHS=1
   [[ "$SITE" == cassandra ]] && QUEUE=${QUEUE_SMOKE:-g_short}   # 30 min max, highest GPU priority
   T=00:45:00; [[ "$SITE" == cassandra ]] && T=00:30:00
+  if [[ "$VARIANT" == OSK ]]; then   # fine-tuning smoke: S2 from the real one-step model
+    export S1_ID=ice_era5_os1_s1 S1_EPOCHS=11
+    j1=$(sb s2 $T)
+    [[ -z "$j1" ]] && { echo "submission failed for the S2 smoke"; exit 1; }
+    export S2_ID=ice_era5_${TAG}_smoke_s2 S2_EPOCHS=1 LONG_STEPS=10 LONG_STARTS=2023-05-01 LONG_TAG=_smoke
+    j2=$(sb long $T "$j1")
+    echo "smoke: S2 job $j1, rollout job ${j2:-<not submitted>}; runs $S2_ID; logs $LOGDIR"
+    exit 0
+  fi
   j1=$(sb s1 $T)
   [[ -z "$j1" ]] && { echo "sbatch failed for the S1 smoke"; exit 1; }
   if [[ "$VARIANT" == OS ]]; then   # one-step: S1 smoke, then a short data-space rollout
